@@ -1,0 +1,7 @@
+.deps/
+.venv/
+__pycache__/
+*.pyc
+secrets/
+*.key
+.pytest_cache/

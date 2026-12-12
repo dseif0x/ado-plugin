@@ -1,0 +1,94 @@
+# Reference manifests. In a GitOps (Flux) repo the image is pinned by digest and
+# the Secret is a SealedSecret. No volume is needed: the PAT and tokens come from
+# the Secret, and nothing is written to disk.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcp
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ado-plugin
+  namespace: mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: ado-plugin }
+  template:
+    metadata:
+      labels: { app: ado-plugin }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ado-plugin
+          image: ghcr.io/dseif0x/ado-plugin:latest # pinned by digest via Flux
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - secretRef: { name: ado-plugin }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 25m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ado-plugin
+  namespace: mcp
+spec:
+  selector: { app: ado-plugin }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+# Network policy. Adjust the ingress source to the namespace your agent sessions
+# run in; egress is DNS, the hub, and Azure DevOps (443).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ado-plugin
+  namespace: mcp
+spec:
+  podSelector:
+    matchLabels: { app: ado-plugin }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agents-operator
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # the agents-operator hub (plugin manifest + events)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agents-operator
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # Azure DevOps REST API (HTTPS)
+    - ports:
+        - { protocol: TCP, port: 443 }

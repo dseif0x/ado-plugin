@@ -1,0 +1,187 @@
+"""A thin Azure DevOps REST client over `requests`: Personal Access Token auth
+(HTTP Basic, empty username, PAT as the password), api-version on every call,
+and a bounded retry on 429/5xx with the Retry-After header.
+
+All paths hang off https://dev.azure.com/{org}; the project-scoped resources
+(git, build, work-item create/comment) take a `/{project}/_apis/...` path."""
+from __future__ import annotations
+
+import base64
+import json as _json
+import logging
+import time
+from typing import Any, Iterable
+
+import requests
+
+from .config import API_VERSION, Config
+
+log = logging.getLogger("ado-plugin.ado")
+
+MAX_RETRIES = 4
+JSON_PATCH = "application/json-patch+json"
+# The work-item comments API is still a preview surface in 7.1.
+COMMENTS_API_VERSION = "7.1-preview.4"
+
+
+class AdoError(RuntimeError):
+    """An Azure DevOps request failed. `status` is the HTTP status; `message`
+    the service's error message when it gives one."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(f"Azure DevOps {status}: {message}")
+        self.status = status
+        self.ado_message = message
+
+
+class AdoClient:
+    def __init__(self, cfg: Config, timeout: float = 30):
+        self._cfg = cfg
+        self._base = cfg.base_url.rstrip("/")
+        self._timeout = timeout
+        self._session = requests.Session()
+        # Basic auth with an empty username and the PAT as the password.
+        token = base64.b64encode((":" + cfg.ado_pat).encode()).decode()
+        self._auth = "Basic " + token
+
+    def _url(self, path: str) -> str:
+        if path.startswith("http"):
+            return path
+        return self._base + "/" + path.lstrip("/")
+
+    def request(self, method: str, path: str, *, params: dict | None = None,
+                body: Any = None, api_version: str | None = API_VERSION,
+                content_type: str = "application/json") -> requests.Response:
+        url = self._url(path)
+        params = dict(params or {})
+        if api_version and "api-version" not in params:
+            params["api-version"] = api_version
+        data = None if body is None else _json.dumps(body).encode()
+        delay = 1.0
+        resp = None
+        for attempt in range(MAX_RETRIES + 1):
+            headers = {"Authorization": self._auth, "Accept": "application/json"}
+            if data is not None:
+                headers["Content-Type"] = content_type
+            resp = self._session.request(method, url, params=params, data=data,
+                                         headers=headers, timeout=self._timeout)
+            if resp.status_code in (429, 503, 504) and attempt < MAX_RETRIES:
+                wait = float(resp.headers.get("Retry-After", delay))
+                log.warning("ADO %s %s -> %s, retrying in %.0fs", method, path, resp.status_code, wait)
+                time.sleep(min(wait, 60))
+                delay = min(delay * 2, 60)
+                continue
+            if not resp.ok:
+                raise _error(resp)
+            return resp
+        raise _error(resp)
+
+    def get(self, path: str, *, params: dict | None = None,
+            api_version: str | None = API_VERSION) -> dict:
+        return self.request("GET", path, params=params, api_version=api_version).json()
+
+    def post(self, path: str, body: Any = None, *, params: dict | None = None,
+             api_version: str | None = API_VERSION,
+             content_type: str = "application/json") -> dict:
+        resp = self.request("POST", path, body=body, params=params,
+                            api_version=api_version, content_type=content_type)
+        return resp.json() if resp.content else {}
+
+    def patch(self, path: str, body: Any, *, params: dict | None = None,
+              api_version: str | None = API_VERSION,
+              content_type: str = "application/json") -> dict:
+        resp = self.request("PATCH", path, body=body, params=params,
+                            api_version=api_version, content_type=content_type)
+        return resp.json() if resp.content else {}
+
+    # ---- account & projects --------------------------------------------
+    def me(self) -> dict:
+        """The authenticated identity from /_apis/connectionData: {id, descriptor,
+        providerDisplayName, properties.Account}."""
+        data = self.get("/_apis/connectionData", api_version="7.1-preview.1")
+        return data.get("authenticatedUser", {}) or {}
+
+    def projects(self) -> list[dict]:
+        return self.get("/_apis/projects").get("value", [])
+
+    def repositories(self, project: str) -> list[dict]:
+        return self.get(f"/{project}/_apis/git/repositories").get("value", [])
+
+    # ---- work items ----------------------------------------------------
+    def wiql(self, query: str, project: str | None = None) -> dict:
+        """Run a WIQL query. Org-level by default; pass a project to scope it.
+        Returns {workItems: [{id, url}], ...}."""
+        path = f"/{project}/_apis/wit/wiql" if project else "/_apis/wit/wiql"
+        return self.post(path, {"query": query})
+
+    def work_items(self, ids: Iterable[int], fields: Iterable[str] | None = None) -> list[dict]:
+        """Batch-get work items (up to 200 ids) with the given fields."""
+        ids = [i for i in ids]
+        if not ids:
+            return []
+        body: dict[str, Any] = {"ids": ids}
+        if fields:
+            body["fields"] = list(fields)
+        return self.post("/_apis/wit/workitemsbatch", body).get("value", [])
+
+    def work_item(self, id: int) -> dict:
+        return self.get(f"/_apis/wit/workitems/{id}", params={"$expand": "all"})
+
+    def create_work_item(self, project: str, type: str, patch: list[dict]) -> dict:
+        """Create a work item via a JSON-Patch document. `type` is the work-item
+        type name, e.g. Bug or "User Story" (the URL carries a leading $)."""
+        return self.post(f"/{project}/_apis/wit/workitems/${type}", patch,
+                         content_type=JSON_PATCH)
+
+    def update_work_item(self, id: int, patch: list[dict]) -> dict:
+        return self.patch(f"/_apis/wit/workitems/{id}", patch, content_type=JSON_PATCH)
+
+    def add_work_item_comment(self, project: str, id: int, text: str) -> dict:
+        return self.post(f"/{project}/_apis/wit/workItems/{id}/comments", {"text": text},
+                        api_version=COMMENTS_API_VERSION)
+
+    # ---- pull requests -------------------------------------------------
+    def pull_requests(self, project: str, params: dict) -> list[dict]:
+        return self.get(f"/{project}/_apis/git/pullrequests", params=params).get("value", [])
+
+    def pull_request(self, project: str, repo: str, id: int) -> dict:
+        return self.get(f"/{project}/_apis/git/repositories/{repo}/pullrequests/{id}")
+
+    def pr_threads(self, project: str, repo: str, id: int) -> list[dict]:
+        return self.get(
+            f"/{project}/_apis/git/repositories/{repo}/pullRequests/{id}/threads").get("value", [])
+
+    def create_pr_thread(self, project: str, repo: str, id: int, text: str) -> dict:
+        body = {"comments": [{"parentCommentId": 0, "content": text, "commentType": "text"}],
+                "status": "active"}
+        return self.post(
+            f"/{project}/_apis/git/repositories/{repo}/pullRequests/{id}/threads", body)
+
+    # ---- builds / pipelines --------------------------------------------
+    def builds(self, project: str, params: dict) -> list[dict]:
+        return self.get(f"/{project}/_apis/build/builds", params=params).get("value", [])
+
+    def build(self, project: str, id: int) -> dict:
+        return self.get(f"/{project}/_apis/build/builds/{id}")
+
+    def build_logs(self, project: str, id: int) -> list[dict]:
+        """The list of logs for a build (metadata: id, line counts, times)."""
+        return self.get(f"/{project}/_apis/build/builds/{id}/logs").get("value", [])
+
+    def build_log_content(self, project: str, id: int, log_id: int) -> str:
+        """The text of one build log."""
+        data = self.get(f"/{project}/_apis/build/builds/{id}/logs/{log_id}")
+        if isinstance(data, dict) and "value" in data:
+            return "\n".join(str(line) for line in data.get("value", []))
+        return data if isinstance(data, str) else ""
+
+
+def _error(resp: requests.Response) -> AdoError:
+    message = resp.text[:500]
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            message = body.get("message") or body.get("typeName") or message
+    except ValueError:
+        pass
+    return AdoError(resp.status_code, message)

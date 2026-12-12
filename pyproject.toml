@@ -1,0 +1,26 @@
+[project]
+name = "ado-plugin"
+version = "0.1.0"
+description = "MCP server + agents-operator plugin for Azure DevOps (work items, pull requests, pipelines) over the REST API"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.13.0,<2",
+    "requests>=2.31.0",
+    "uvicorn>=0.30.0",
+    "starlette>=0.37.0",
+]
+
+[project.scripts]
+ado-plugin = "ado_plugin.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# Explicit: the repo's flat layout also has a deploy/ dir, which otherwise trips
+# setuptools' multi-package auto-discovery.
+packages = ["ado_plugin"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

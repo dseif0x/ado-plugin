@@ -1,0 +1,80 @@
+import os
+from contextlib import contextmanager
+
+from ado_plugin.config import Config
+
+
+@contextmanager
+def env(**kw):
+    old = {k: os.environ.get(k) for k in kw}
+    try:
+        for k, v in kw.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_defaults_and_base_url():
+    with env(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg", ADO_PROJECTS=None,
+             PLUGIN_EVENTS=None):
+        cfg = Config.from_env()
+    assert cfg.ado_org == "myorg"
+    assert cfg.base_url == "https://dev.azure.com/myorg"
+    assert cfg.projects == ()
+    assert cfg.plugin_events == ("workitems", "pullrequests", "pipelines")
+    assert cfg.plugin_name == "azuredevops" and cfg.plugin_title == "Azure DevOps"
+    assert not cfg.plugin_enabled
+
+
+def test_org_required_to_serve():
+    with env(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG=None):
+        try:
+            Config.from_env()
+            assert False, "expected SystemExit without ADO_ORG"
+        except SystemExit:
+            pass
+
+
+def test_projects_and_disabled_tools_csv():
+    with env(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg", ADO_PROJECTS="Web, Platform ,",
+             ADO_PLUGIN_DISABLED_TOOLS="wi_create,pr_comment"):
+        cfg = Config.from_env()
+    assert cfg.projects == ("Web", "Platform")
+    assert cfg.disabled_tools == ("wi_create", "pr_comment")
+
+
+def test_pat_required_to_serve_but_not_for_check():
+    with env(ADO_PAT=None, MCP_BEARER_TOKEN="b", ADO_ORG="myorg"):
+        try:
+            Config.from_env()
+            assert False, "expected SystemExit"
+        except SystemExit:
+            pass
+
+
+def test_bearer_required_to_serve_not_for_check():
+    with env(ADO_PAT="pat", MCP_BEARER_TOKEN=None, ADO_ORG="myorg"):
+        try:
+            Config.from_env()
+            assert False, "expected SystemExit"
+        except SystemExit:
+            pass
+        # check tolerates a missing bearer token
+        cfg = Config.from_env(require_bearer=False)
+        assert cfg.ado_pat == "pat" and cfg.bearer_token == ""
+
+
+def test_plugin_toggle_and_poll_overrides():
+    with env(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg", AGENTS_OPERATOR_URL="http://hub",
+             AGENTS_OPERATOR_PLUGIN_TOKEN="tok", PLUGIN_WORKITEMS_POLL_SECONDS="30"):
+        cfg = Config.from_env()
+    assert cfg.plugin_enabled
+    assert cfg.plugin_workitems_poll_seconds == 30
