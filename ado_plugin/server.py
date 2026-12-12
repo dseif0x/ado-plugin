@@ -5,6 +5,7 @@ Auth to Azure DevOps is a Personal Access Token (ADO_PAT) sent as HTTP Basic
 (empty username, PAT as the password). See ado.py."""
 from __future__ import annotations
 
+import functools
 import logging
 
 import uvicorn
@@ -38,14 +39,15 @@ class BearerAuth(BaseHTTPMiddleware):
 
 def _guard(fn):
     """Turns Azure DevOps failures into clean MCP tool errors instead of stack
-    traces, so the agent sees a readable message."""
+    traces, so the agent sees a readable message. functools.wraps keeps fn's
+    signature (via __wrapped__), so FastMCP builds the real parameter schema
+    rather than (*args, **kwargs)."""
+    @functools.wraps(fn)
     def wrapped(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
         except AdoError as e:
             raise RuntimeError(str(e)) from None
-    wrapped.__name__ = fn.__name__
-    wrapped.__doc__ = fn.__doc__
     return wrapped
 
 

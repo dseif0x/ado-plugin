@@ -33,6 +33,19 @@ def test_disabled_tools_are_dropped():
     assert "wi_create" not in _tool_names(mcp)
 
 
+def test_tool_schemas_keep_real_parameters():
+    # The _guard wrapper must preserve each function's signature (functools.wraps),
+    # so FastMCP builds the real parameter schema and not (*args, **kwargs).
+    import asyncio
+    mcp = build(Config(ado_org="X"), ado=FakeAdo())
+    tools = {t.name: t for t in asyncio.get_event_loop().run_until_complete(mcp.list_tools())}
+    for name in ("wi_create", "pr_list", "pipeline_runs"):
+        props = set((tools[name].inputSchema or {}).get("properties", {}))
+        assert "args" not in props and "kwargs" not in props, (name, props)
+    assert {"project", "type", "title"} <= set(tools["wi_create"].inputSchema["properties"])
+    assert {"project", "type", "title"} <= set(tools["wi_create"].inputSchema["required"])
+
+
 def test_manifest_name_title_and_events():
     m = manifest(Config(plugin_name="azuredevops-eu", plugin_title="Azure DevOps (EU)"))
     assert m["name"] == "azuredevops-eu"
