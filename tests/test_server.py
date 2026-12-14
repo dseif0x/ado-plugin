@@ -14,10 +14,19 @@ class FakeAdo:
         return []
 
 
-def _tool_names(mcp):
+def _tools(mcp):
+    # A loop of its own: asyncio.get_event_loop() no longer creates one
+    # (Python 3.14), and this leaves the thread's current loop alone.
     import asyncio
-    tools = asyncio.get_event_loop().run_until_complete(mcp.list_tools())
-    return {t.name for t in tools}
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(mcp.list_tools())
+    finally:
+        loop.close()
+
+
+def _tool_names(mcp):
+    return {t.name for t in _tools(mcp)}
 
 
 # Every tool, by what it does to Azure DevOps. A new tool belongs in one of the
@@ -46,10 +55,8 @@ def test_read_only_and_disabled_tools_add_up():
 
 
 def test_tools_announce_whether_they_only_read():
-    import asyncio
     mcp = build(Config(ado_org="X"), ado=FakeAdo())
-    hints = {t.name: t.annotations.readOnlyHint
-             for t in asyncio.get_event_loop().run_until_complete(mcp.list_tools())}
+    hints = {t.name: t.annotations.readOnlyHint for t in _tools(mcp)}
     assert {n for n, read_only in hints.items() if read_only} == READ_TOOLS
     assert {n for n, read_only in hints.items() if read_only is False} == WRITE_TOOLS
 
@@ -62,9 +69,8 @@ def test_disabled_tools_are_dropped():
 def test_tool_schemas_keep_real_parameters():
     # The _guard wrapper must preserve each function's signature (functools.wraps),
     # so FastMCP builds the real parameter schema and not (*args, **kwargs).
-    import asyncio
     mcp = build(Config(ado_org="X"), ado=FakeAdo())
-    tools = {t.name: t for t in asyncio.get_event_loop().run_until_complete(mcp.list_tools())}
+    tools = {t.name: t for t in _tools(mcp)}
     for name in ("wi_create", "pr_list", "pipeline_runs"):
         props = set((tools[name].inputSchema or {}).get("properties", {}))
         assert "args" not in props and "kwargs" not in props, (name, props)
