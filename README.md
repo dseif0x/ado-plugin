@@ -176,7 +176,8 @@ weeks", "a bug without a parent was created"). It is a JSON list:
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `name` | yes | `a-z`, `0-9`, `-`, up to 40; the event type is `workitem.query.<name>` |
-| `wiql` | yes | the query; WIQL writes its strings in single quotes, so it sits well in JSON |
+| `wiql` | yes, or `saved` | the query; WIQL writes its strings in single quotes, so it sits well in JSON |
+| `saved` | instead of `wiql` | the id or path of a query saved in `project` (`Shared Queries/Web team/Stale features`). It is read at every poll, so the team edits it in Azure DevOps; a changed query starts with a new baseline |
 | `title` | no | shown in the routine dialog and in the event's subject (default: the name) |
 | `project` | no | run the query in this project, which `@project` needs (default: the organisation) |
 | `on` | no | `enter` (default): an event when an item newly matches. `change`: also when a matching item changes |

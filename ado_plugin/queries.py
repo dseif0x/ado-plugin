@@ -95,6 +95,24 @@ class QueryWatcher(_BaseWatcher):
         # pair of a link query) -> its revision, where `on: change` needs it.
         self._known: dict = {}
         self._baseline_done = False
+        self._wiql = watch.wiql        # for a saved query: its text at the last poll
+
+    def _query(self) -> str:
+        """The WIQL to run. A saved query is read again at every poll, so an
+        edit in Azure DevOps takes effect; a changed text starts a new
+        baseline rather than reporting everything the new query matches."""
+        w = self._watch
+        if not w.saved:
+            return w.wiql
+        saved = self._ado.saved_query(w.project, w.saved)
+        wiql = saved.get("wiql") or ""
+        if saved.get("isFolder") or not wiql:
+            raise RuntimeError(f"saved query {w.saved}: a folder, or without WIQL")
+        if self._wiql and wiql != self._wiql and self._baseline_done:
+            log.info("%s: the saved query changed: new baseline", self.name)
+            self._baseline_done = False
+        self._wiql = wiql
+        return wiql
 
     def _read(self, ids) -> dict:
         ids = list(dict.fromkeys(ids))
@@ -108,7 +126,7 @@ class QueryWatcher(_BaseWatcher):
 
     def poll(self) -> None:
         w = self._watch
-        res = self._ado.wiql(w.wiql, project=w.project or None)
+        res = self._ado.wiql(self._query(), project=w.project or None)
         links = is_link_query(res)
         if links:
             # Rows without a source are the source-side items by themselves.

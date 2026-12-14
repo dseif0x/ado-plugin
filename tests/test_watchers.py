@@ -26,6 +26,8 @@ class FakeAdo:
         self.versions = {}       # comment id -> its versions
         self.version_reads = []  # (project, id, comment id) per versions call
         self.versions_fail = False
+        self.saved = {}          # the saved query the queries API returns
+        self.saved_reads = []    # (project, query) per saved_query call
 
     def me(self):
         return {"id": self.me_id, "providerDisplayName": "Me",
@@ -52,6 +54,10 @@ class FakeAdo:
             return {"totalCount": sum(map(len, found)), "comments": found[page],
                     "continuationToken": more}
         return {"totalCount": len(found), "count": len(found), "comments": found}
+
+    def saved_query(self, project, query):
+        self.saved_reads.append((project, query))
+        return self.saved
 
     def work_item_comment_versions(self, project, id, comment_id):
         self.version_reads.append((project, id, comment_id))
@@ -557,3 +563,37 @@ def test_query_watcher_reads_and_reports_the_extra_fields():
     assert asked[-1] == "Custom.Release" and "System.Title" in asked
     assert [f.lower() for f in asked].count("system.state") == 1     # not asked for twice
     assert got[0][0]["data"]["fields"] == {"Custom_Release": "M1", "system_state": "Active"}
+
+
+def test_query_watcher_runs_a_saved_query_and_rebaselines_when_it_changes():
+    ado = FakeAdo()
+    watch = QueryWatch(name="team", saved="Shared Queries/Web team/Stale", project="Web")
+    w, got = _query_watcher(ado, watch)
+    ado.saved = {"isFolder": False, "wiql": "SELECT [System.Id] FROM WorkItems WHERE A"}
+    ado.wi = {1: _wi(1, 1), 2: _wi(2, 1), 3: _wi(3, 1)}
+    ado.wiql_queue += [[1], [1, 2]]
+    w.poll()                                  # baseline
+    w.poll()                                  # 2 newly matches
+    assert ado.saved_reads == [("Web", "Shared Queries/Web team/Stale")] * 2
+    assert ado.queries == [ado.saved["wiql"]] * 2 and ado.query_projects == ["Web", "Web"]
+    assert [e["dedupe_key"] for e in got[0]] == ["ado:wiql:team:2:rev1"]
+    # someone edits the query in Azure DevOps: what it matches now is the new baseline
+    ado.saved = {"isFolder": False, "wiql": "SELECT [System.Id] FROM WorkItems WHERE B"}
+    ado.wiql_queue += [[2, 3], [2, 3, 1]]
+    w.poll()
+    assert len(got) == 1 and ado.queries[-1].endswith("WHERE B")
+    w.poll()                                  # and from there on as usual
+    assert [e["dedupe_key"] for e in got[1]] == ["ado:wiql:team:1:rev1"]
+
+
+def test_query_watcher_fails_on_a_folder_or_a_query_without_wiql():
+    for saved in ({"isFolder": True, "wiql": "q"}, {"isFolder": False}):
+        ado = FakeAdo()
+        ado.saved = saved
+        w, got = _query_watcher(ado, QueryWatch(name="team", saved="x", project="Web"))
+        try:
+            w.poll()
+            assert False, "expected an error"
+        except RuntimeError:
+            pass
+        assert ado.queries == [] and not w._baseline_done

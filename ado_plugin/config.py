@@ -17,14 +17,15 @@ API_VERSION = "7.1"
 
 MAX_QUERY_WATCHES = 40   # the hub takes 50 event types; the built-in ones need six
 _WATCH_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-_WATCH_KEYS = {"name", "wiql", "title", "project", "on", "poll_seconds", "fields"}
+_WATCH_KEYS = {"name", "wiql", "saved", "title", "project", "on", "poll_seconds", "fields"}
 
 
 @dataclass(frozen=True)
 class QueryWatch:
     """One WIQL query the plugin watches (an entry of PLUGIN_WIQL_WATCHERS)."""
     name: str                 # machine name; the event type is workitem.query.<name>
-    wiql: str
+    wiql: str = ""            # the query's text, or:
+    saved: str = ""           # the id or path of a query saved in `project`
     title: str = ""           # shown in the routine dialog; defaults to the name
     project: str = ""         # run the query in this project (needed for @project)
     on: str = "enter"         # "enter": newly matching; "change": also changed while matching
@@ -37,7 +38,8 @@ class QueryWatch:
 
 
 def parse_query_watches(raw: str, default_poll: int = 300) -> tuple[QueryWatch, ...]:
-    """PLUGIN_WIQL_WATCHERS: a JSON list of {"name", "wiql"} objects, optionally
+    """PLUGIN_WIQL_WATCHERS: a JSON list of {"name", "wiql"} objects ("saved"
+    with "project" instead of "wiql" for a query saved in Azure DevOps), optionally
     with "title", "project", "on", "poll_seconds" and "fields". A mistake ends the start
     with a message naming the entry, rather than a watcher that never fires."""
     def bad(msg: str) -> SystemExit:
@@ -64,9 +66,14 @@ def parse_query_watches(raw: str, default_poll: int = 300) -> tuple[QueryWatch, 
             raise bad(f"{where}: name must be 1-40 characters of a-z, 0-9 and -")
         if any(w.name == name for w in out):
             raise bad(f"{where}: the name is used twice")
-        wiql = e.get("wiql")
-        if not isinstance(wiql, str) or not wiql.strip():
-            raise bad(f"{where}: wiql is missing")
+        wiql, saved = e.get("wiql", ""), e.get("saved", "")
+        if not isinstance(wiql, str) or not isinstance(saved, str):
+            raise bad(f"{where}: wiql and saved must be text")
+        if bool(wiql.strip()) == bool(saved.strip()):
+            raise bad(f"{where}: wiql is missing" if not wiql.strip()
+                      else f"{where}: give wiql or saved, not both")
+        if saved.strip() and not str(e.get("project", "")).strip():
+            raise bad(f"{where}: a saved query needs its project")
         on = e.get("on", "enter")
         if on not in ("enter", "change"):
             raise bad(f'{where}: on must be "enter" or "change"')
@@ -79,7 +86,7 @@ def parse_query_watches(raw: str, default_poll: int = 300) -> tuple[QueryWatch, 
         fields = e.get("fields", [])
         if not isinstance(fields, list) or not all(isinstance(f, str) and f.strip() for f in fields):
             raise bad(f"{where}: fields must be a list of field reference names")
-        out.append(QueryWatch(name=name, wiql=wiql.strip(), title=e.get("title", "").strip(),
+        out.append(QueryWatch(name=name, wiql=wiql.strip(), saved=saved.strip(), title=e.get("title", "").strip(),
                               project=e.get("project", "").strip(), on=on, poll_seconds=poll,
                               fields=tuple(f.strip() for f in fields)))
     return tuple(out)

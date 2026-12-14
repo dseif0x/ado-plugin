@@ -114,6 +114,9 @@ def test_query_watches_from_json():
     assert cfg.plugin_query_watches[0].event_type == "workitem.query.stale-features"
     with env(**base, PLUGIN_WIQL_WATCHERS=None, PLUGIN_WIQL_POLL_SECONDS=None):
         assert Config.from_env().plugin_query_watches == ()
+    saved = parse_query_watches(
+        '[{"name": "team", "saved": " Shared Queries/Web team/Stale ", "project": "Web"}]')[0]
+    assert saved == QueryWatch(name="team", saved="Shared Queries/Web team/Stale", project="Web")
     assert parse_query_watches("  ") == ()
     assert parse_query_watches('[{"name": "a", "wiql": "q"}]')[0].poll_seconds == 300
 
@@ -131,6 +134,9 @@ def test_query_watches_refuse_a_mistake_and_name_the_entry():
         ('[{"name": "a"}]', "entry 1 (a): wiql is missing"),
         ('[{"name": "a", "wiql": "  "}]', "wiql is missing"),
         ('[{"name": "a", "query": "q"}]', "entry 1 (a): unknown key query"),
+        ('[{"name": "a", "wiql": "q", "saved": "x", "project": "Web"}]', "give wiql or saved, not both"),
+        ('[{"name": "a", "saved": "x"}]', "a saved query needs its project"),
+        ('[{"name": "a", "saved": 5, "project": "Web"}]', "wiql and saved must be text"),
         ('[{"name": "a", "wiql": "q", "on": "update"}]', 'on must be "enter" or "change"'),
         ('[{"name": "a", "wiql": "q", "poll_seconds": 0}]', "poll_seconds must be"),
         ('[{"name": "a", "wiql": "q", "poll_seconds": "60"}]', "poll_seconds must be"),
