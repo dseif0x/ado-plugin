@@ -102,18 +102,24 @@ def _linked_id(url: str) -> int | None:
 
 
 def hierarchy(wi: dict) -> dict:
-    """Parent and children from the `relations` of a work-item response read
-    with $expand: {"parent": id or None, "children": [ids]}."""
-    parent, children = None, []
+    """The `relations` of a work-item response read with $expand:
+    {"parent": id or None, "children": [ids], "links": [...]}. `links` is
+    every other relation: {"type", "rel", "id"} for a link to a work item
+    (Related, Duplicate, ...), {"type", "rel", "url"} for anything else (a
+    pull request, a commit, an attachment)."""
+    parent, children, links = None, [], []
     for rel in wi.get("relations") or []:
-        wid = _linked_id(rel.get("url"))
-        if wid is None:
-            continue
-        if rel.get("rel") == REL_PARENT:
+        url, kind = rel.get("url") or "", rel.get("rel") or ""
+        wid = _linked_id(url) if "/workitems/" in url.lower() else None
+        if wid is not None and kind == REL_PARENT:
             parent = wid
-        elif rel.get("rel") == REL_CHILD:
+        elif wid is not None and kind == REL_CHILD:
             children.append(wid)
-    return {"parent": parent, "children": children}
+        elif url:
+            link = {"type": (rel.get("attributes") or {}).get("name") or kind, "rel": kind}
+            link.update({"id": wid} if wid is not None else {"url": url})
+            links.append(link)
+    return {"parent": parent, "children": children, "links": links}
 
 
 def is_link_query(res: dict) -> bool:

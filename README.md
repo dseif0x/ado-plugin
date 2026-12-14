@@ -77,7 +77,7 @@ Pipelines / builds: `pipeline_runs`, `build_get`, `build_log`.
 | Option | Adds |
 | --- | --- |
 | `fields` | the named fields, by reference name (`System.Description`, `Custom.Release`, ...), under `fields`; a field the item doesn't have is `null`, a person is `{id, displayName, uniqueName}` |
-| `relations` | `parent` (an id or `null`) and `children` (ids) |
+| `relations` | `parent` (an id or `null`), `children` (ids) and `links`: every other link, `{type, rel, id}` for a work item (Related, ...), `{type, rel, url}` for a pull request, commit or attachment |
 | `as_of` | nothing: it reads the item as it was at that time (ISO-8601, UTC), e.g. a second before `Microsoft.VSTS.Common.StateChangeDate` to see the previous state |
 
 `wi_query` runs raw WIQL and returns up to 200 results. With `project` the

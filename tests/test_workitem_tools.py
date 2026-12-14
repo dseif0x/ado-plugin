@@ -171,6 +171,10 @@ def test_wi_get_relations_adds_parent_and_children():
     mcp, _ = server()
     out = call(mcp, "wi_get", id=1234, relations=True)
     assert out["parent"] == 1200 and out["children"] == [1241, 1242]
+    assert out["links"] == [
+        {"type": "Related", "rel": "System.LinkTypes.Related", "id": 777},
+        {"type": "Pull Request", "rel": "ArtifactLink",
+         "url": "vstfs:///Git/PullRequestId/abc%2Fdef%2F42"}]
     assert "fields" not in out
 
 
@@ -179,7 +183,7 @@ def test_wi_get_relations_of_an_item_without_any():
     ado.item = {k: v for k, v in FEATURE.items() if k != "relations"}
     mcp, _ = server(ado)
     out = call(mcp, "wi_get", id=1234, relations=True)
-    assert out["parent"] is None and out["children"] == []
+    assert out["parent"] is None and out["children"] == [] and out["links"] == []
 
 
 def test_wi_get_as_of_reads_the_item_at_that_time():
@@ -212,11 +216,15 @@ def test_field_value_trims_an_identity_and_keeps_the_rest():
 def test_pick_fields_and_hierarchy_on_sparse_answers():
     assert pick_fields({}, ["System.Title"]) == {"System.Title": None}
     assert pick_fields({"fields": None}, []) == {}
-    assert hierarchy({}) == {"parent": None, "children": []}
-    # a relation that is no work-item link (no numeric id at the end) is skipped
+    assert hierarchy({}) == {"parent": None, "children": [], "links": []}
+    # a relation without a url is skipped
     assert hierarchy({"relations": [{"rel": "System.LinkTypes.Hierarchy-Forward", "url": ""},
                                     {"rel": "System.LinkTypes.Hierarchy-Forward"}]}) \
-        == {"parent": None, "children": []}
+        == {"parent": None, "children": [], "links": []}
+    # an artifact whose url ends in a number is no work item
+    assert hierarchy({"relations": [{"rel": "ArtifactLink", "url": "vstfs:///Build/Build/123",
+                                     "attributes": {"name": "Build"}}]})["links"] \
+        == [{"type": "Build", "rel": "ArtifactLink", "url": "vstfs:///Build/Build/123"}]
 
 
 def test_wi_comments_lists_newest_first_with_author_and_mentions():

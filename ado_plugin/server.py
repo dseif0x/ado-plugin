@@ -144,7 +144,8 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         state, assignee, project, tags, last change). `fields` adds the named
         fields under "fields", by reference name (e.g. System.Description,
         Custom.Release); one the item doesn't have is null. `relations` adds
-        "parent" (an id or null) and "children" (ids). `as_of` reads the item as
+        "parent" (an id or null), "children" (ids) and "links" (every other
+        link: related work items by id, pull requests and the like by url). `as_of` reads the item as
         it was at that time (ISO-8601, UTC, e.g. 2026-12-10T12:30:08Z)."""
         wi = ado.work_item(id, as_of=as_of or None)
         out = workitems.summary(wi, org)
