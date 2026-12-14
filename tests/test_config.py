@@ -1,7 +1,7 @@
 import os
 from contextlib import contextmanager
 
-from ado_plugin.config import Config
+from ado_plugin.config import Config, QueryWatch, parse_query_watches
 
 
 @contextmanager
@@ -93,6 +93,57 @@ def test_mentions_are_opt_in_and_have_their_own_interval():
         cfg = Config.from_env()
     assert cfg.plugin_events == ("workitems", "mentions")
     assert cfg.plugin_mentions_poll_seconds == 300
+
+
+def test_query_watches_from_json():
+    raw = """[
+      {"name": "stale-features", "title": " Waits too long ", "project": "Web",
+       "wiql": " SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Defined' "},
+      {"name": "mine", "wiql": "q", "on": "change", "poll_seconds": 120}
+    ]"""
+    base = dict(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg")
+    with env(**base, PLUGIN_WIQL_WATCHERS=raw, PLUGIN_WIQL_POLL_SECONDS="600"):
+        cfg = Config.from_env()
+    assert cfg.plugin_query_watches == (
+        QueryWatch(name="stale-features", title="Waits too long", project="Web", on="enter",
+                   wiql="SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Defined'",
+                   poll_seconds=600),                       # the shared interval
+        QueryWatch(name="mine", wiql="q", on="change", poll_seconds=120))
+    assert cfg.plugin_query_watches[0].event_type == "workitem.query.stale-features"
+    with env(**base, PLUGIN_WIQL_WATCHERS=None, PLUGIN_WIQL_POLL_SECONDS=None):
+        assert Config.from_env().plugin_query_watches == ()
+    assert parse_query_watches("  ") == ()
+    assert parse_query_watches('[{"name": "a", "wiql": "q"}]')[0].poll_seconds == 300
+
+
+def test_query_watches_refuse_a_mistake_and_name_the_entry():
+    ok = '{"name": "a", "wiql": "q"}'
+    for raw, expected in [
+        ("[{]", "not valid JSON"),
+        ('{"name": "a", "wiql": "q"}', "must be a JSON list of objects"),
+        ('["a"]', "must be a JSON list of objects"),
+        ('[{"wiql": "q"}]', "entry 1: name must be"),
+        ('[{"name": "Stale Features", "wiql": "q"}]', "entry 1 (Stale Features): name must be"),
+        ('[{"name": "' + "a" * 41 + '", "wiql": "q"}]', "name must be"),
+        (f'[{ok}, {ok}]', "entry 2 (a): the name is used twice"),
+        ('[{"name": "a"}]', "entry 1 (a): wiql is missing"),
+        ('[{"name": "a", "wiql": "  "}]', "wiql is missing"),
+        ('[{"name": "a", "query": "q"}]', "entry 1 (a): unknown key query"),
+        ('[{"name": "a", "wiql": "q", "on": "update"}]', 'on must be "enter" or "change"'),
+        ('[{"name": "a", "wiql": "q", "poll_seconds": 0}]', "poll_seconds must be"),
+        ('[{"name": "a", "wiql": "q", "poll_seconds": "60"}]', "poll_seconds must be"),
+        ('[{"name": "a", "wiql": "q", "poll_seconds": true}]', "poll_seconds must be"),
+        ('[{"name": "a", "wiql": "q", "project": 5}]', "project must be text"),
+        ("[" + ", ".join('{"name": "q%d", "wiql": "q"}' % i for i in range(41)) + "]",
+         "at most 40 queries"),
+    ]:
+        try:
+            parse_query_watches(raw)
+            assert False, f"expected SystemExit for {raw[:60]}"
+        except SystemExit as e:
+            assert str(e).startswith("PLUGIN_WIQL_WATCHERS: ") and expected in str(e), (raw[:60], e)
+    assert len(parse_query_watches(
+        "[" + ", ".join('{"name": "q%d", "wiql": "q"}' % i for i in range(40)) + "]")) == 40
 
 
 def test_plugin_toggle_and_poll_overrides():

@@ -1,8 +1,9 @@
 """Watcher behaviour against a fake Azure DevOps client: baseline poll emits
 nothing, later polls emit, and a failed emit keeps the cursor for a resend."""
-from ado_plugin.config import Config
+from ado_plugin.config import Config, QueryWatch
 from ado_plugin.pipelines import BuildWatcher
 from ado_plugin.pullrequests import PullRequestWatcher
+from ado_plugin.queries import QueryWatcher
 from ado_plugin.workitems import MentionWatcher, WorkItemWatcher
 
 CFG = Config(ado_org="myorg", projects=("Web",))
@@ -10,11 +11,13 @@ CFG = Config(ado_org="myorg", projects=("Web",))
 
 class FakeAdo:
     def __init__(self):
-        self.wiql_queue = []     # list of lists of ids
+        self.wiql_queue = []     # per wiql call: a list of ids, or a whole WIQL answer
         self.wi = {}             # id -> work item dict
         self.pr_queue = []       # list of lists (one per pull_requests call)
         self.build_queue = []    # list of lists (one per builds call)
         self.queries = []        # every WIQL text, in call order
+        self.query_projects = [] # the project of every WIQL call (None: the organisation)
+        self.batch_reads = []    # the ids of every work_items call
         self.comments = {}       # work item id -> its comments, newest first
         self.comment_reads = []  # (project, id, top) per work_item_comments call
         self.me_id = "me-guid"
@@ -28,7 +31,11 @@ class FakeAdo:
 
     def wiql(self, query, project=None):
         self.queries.append(query)
-        return {"workItems": [{"id": i} for i in self.wiql_queue.pop(0)]}
+        self.query_projects.append(project)
+        answer = self.wiql_queue.pop(0)
+        if isinstance(answer, dict):
+            return answer
+        return {"workItems": [{"id": i} for i in answer]}
 
     def work_item_comments(self, project, id, top=10):
         self.comment_reads.append((project, id, top))
@@ -36,7 +43,8 @@ class FakeAdo:
         return {"totalCount": len(found), "count": len(found), "comments": found}
 
     def work_items(self, ids, fields=None):
-        return [self.wi[i] for i in ids]
+        self.batch_reads.append(list(ids))
+        return [self.wi[i] for i in ids if i in self.wi]
 
     def pull_requests(self, project, params):
         return self.pr_queue.pop(0)
@@ -276,3 +284,147 @@ def test_build_watcher_keeps_seen_when_emit_fails():
     assert len(got) == 1
     assert 5678 not in w._seen      # kept for a resend
     assert w._cursor == cursor0
+
+
+STALE = QueryWatch(name="stale", wiql="SELECT [System.Id] FROM WorkItems WHERE ...",
+                   title="Waits too long")
+
+
+def _query_watcher(ado, watch=STALE, ok=True):
+    emit, got = collector(ok)
+    return QueryWatcher(watch, CFG, ado, emit), got
+
+
+def test_query_watcher_baseline_then_an_event_per_item_that_newly_matches():
+    ado = FakeAdo()
+    w, got = _query_watcher(ado)
+    assert w.name == "query watcher stale" and w.poll_seconds == 300
+    ado.wiql_queue.append([1, 2])
+    w.poll()                                  # baseline: 1 and 2 match already
+    assert got == [] and ado.batch_reads == []
+    ado.wi = {3: _wi(3, 4)}
+    ado.wiql_queue.append([1, 2, 3])
+    w.poll()
+    assert ado.batch_reads == [[3]]           # only the new item is read
+    assert [(e["type"], e["dedupe_key"]) for e in got[0]] == [
+        ("workitem.query.stale", "ado:wiql:stale:3:rev4")]
+    assert got[0][0]["data"]["reason"] == "entered"
+    ado.wiql_queue.append([1, 2, 3])
+    w.poll()                                  # nothing new
+    assert len(got) == 1 and ado.batch_reads == [[3]]
+    assert ado.query_projects == [None, None, None]
+
+
+def test_query_watcher_reports_an_item_again_when_it_comes_back():
+    ado = FakeAdo()
+    w, got = _query_watcher(ado)
+    ado.wi = {1: _wi(1, 1)}
+    ado.wiql_queue += [[], [1], [], [1]]
+    w.poll()                                  # baseline: nothing matches
+    w.poll()                                  # 1 matches
+    w.poll()                                  # 1 left the result
+    ado.wi = {1: _wi(1, 3)}                   # ... changed, and matches again
+    w.poll()
+    assert [e["dedupe_key"] for batch in got for e in batch] == [
+        "ado:wiql:stale:1:rev1", "ado:wiql:stale:1:rev3"]
+
+
+def test_query_watcher_on_change_reports_a_matching_item_that_changed():
+    ado = FakeAdo()
+    watch = QueryWatch(name="mine", wiql="q", on="change", poll_seconds=120, project="Web")
+    w, got = _query_watcher(ado, watch)
+    assert w.poll_seconds == 120
+    ado.wi = {1: _wi(1, 1), 2: _wi(2, 1)}
+    ado.wiql_queue += [[1, 2], [1, 2], [1, 2, 3]]
+    w.poll()                                  # baseline reads the revisions
+    assert got == [] and ado.batch_reads == [[1, 2]]
+    w.poll()                                  # same revisions: nothing
+    assert got == []
+    ado.wi = {1: _wi(1, 2), 2: _wi(2, 1), 3: _wi(3, 9)}
+    w.poll()
+    assert {(e["dedupe_key"], e["data"]["reason"]) for e in got[0]} == {
+        ("ado:wiql:mine:1:rev2", "changed"), ("ado:wiql:mine:3:rev9", "entered")}
+    assert ado.query_projects == ["Web", "Web", "Web"]   # the query runs in its project
+    # the default, `enter`, says nothing about a change
+    ado2 = FakeAdo()
+    w2, got2 = _query_watcher(ado2)
+    ado2.wi = {1: _wi(1, 1)}
+    ado2.wiql_queue += [[1], [1]]
+    w2.poll()
+    ado2.wi = {1: _wi(1, 2)}
+    w2.poll()
+    assert got2 == []
+
+
+def test_query_watcher_keeps_what_it_knows_when_emit_fails():
+    ado = FakeAdo()
+    w, got = _query_watcher(ado, ok=False)
+    ado.wi = {1: _wi(1, 1)}
+    ado.wiql_queue += [[], [1], [1]]
+    w.poll()
+    w.poll()
+    assert len(got) == 1 and w._known == {}
+    w.poll()                                  # sent again
+    assert len(got) == 2 and got[1][0]["dedupe_key"] == "ado:wiql:stale:1:rev1"
+
+
+def _links(*pairs):
+    """The answer of a link query: each source by itself, then its links."""
+    rows = [{"rel": None, "source": None, "target": {"id": s}} for s in dict.fromkeys(p[0] for p in pairs)]
+    rows += [{"rel": "System.LinkTypes.Hierarchy-Forward", "source": {"id": s}, "target": {"id": t}}
+             for s, t in pairs]
+    return {"queryType": "oneHop", "queryResultType": "workItemLink", "workItemRelations": rows}
+
+
+def test_query_watcher_watches_a_link_query_by_its_pairs():
+    ado = FakeAdo()
+    watch = QueryWatch(name="new-work", wiql="SELECT [System.Id] FROM WorkItemLinks ...", on="change")
+    w, got = _query_watcher(ado, watch)
+    ado.wiql_queue.append(_links((10, 11)))
+    w.poll()                                  # baseline
+    assert got == [] and ado.batch_reads == []
+    ado.wi = {10: _wi(10, 3), 11: _wi(11, 2), 12: _wi(12, 5)}
+    ado.wiql_queue.append(_links((10, 11), (10, 12)))
+    w.poll()
+    assert ado.batch_reads == [[10, 12]]      # the new pair's two items
+    assert len(got[0]) == 1                   # the source by itself is no event
+    ev = got[0][0]
+    assert ev["type"] == "workitem.query.new-work"
+    assert ev["dedupe_key"] == "ado:wiql:new-work:10-12:rev5"
+    assert ev["data"]["id"] == 12 and ev["data"]["source"]["id"] == 10
+    assert ev["data"]["rel"] == "System.LinkTypes.Hierarchy-Forward"
+    # a changed target is no event for a link query, whatever `on` says
+    ado.wi[12] = _wi(12, 6)
+    ado.wiql_queue.append(_links((10, 11), (10, 12)))
+    w.poll()
+    assert len(got) == 1
+    # a link query that finds nothing is still a link query
+    ado.wiql_queue += [{"queryResultType": "workItemLink", "workItemRelations": []},
+                       _links((10, 12))]
+    w.poll()
+    w.poll()
+    assert len(got) == 2 and got[1][0]["dedupe_key"] == "ado:wiql:new-work:10-12:rev6"
+
+
+def test_query_watcher_reads_only_real_items_for_a_link_of_a_new_source():
+    ado = FakeAdo()
+    w, got = _query_watcher(ado, QueryWatch(name="new-work", wiql="q"))
+    ado.wiql_queue += [_links((10, 11)), _links((10, 11), (20, 21))]
+    ado.wi = {20: _wi(20, 1), 21: _wi(21, 1)}
+    w.poll()
+    w.poll()                                  # source 20 is new, and so is its row by itself
+    assert ado.batch_reads == [[20, 21]]      # no read for the row without source
+    assert [e["dedupe_key"] for e in got[0]] == ["ado:wiql:new-work:20-21:rev1"]
+
+
+def test_query_watcher_does_not_watch_a_query_with_too_many_results():
+    ado = FakeAdo()
+    w, got = _query_watcher(ado, QueryWatch(name="all", wiql="q", on="change"))
+    ado.wi = {i: _wi(i, 1) for i in range(1, 1002)}
+    ado.wiql_queue.append(list(range(1, 1002)))            # 1001 results
+    w.poll()
+    assert not w._baseline_done and ado.batch_reads == []
+    ado.wiql_queue.append(list(range(1, 451)))             # narrowed: 450
+    w.poll()
+    assert w._baseline_done and got == []
+    assert [len(ids) for ids in ado.batch_reads] == [200, 200, 50]   # the batch API's limit

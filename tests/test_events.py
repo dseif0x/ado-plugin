@@ -1,6 +1,8 @@
+from ado_plugin.config import QueryWatch
 from ado_plugin.pipelines import build_failed_event, summary as build_summary
 from ado_plugin.pullrequests import (pr_review_requested_event, pr_updated_event,
                                      summary as pr_summary)
+from ado_plugin.queries import link_event, query_event
 from ado_plugin.util import dedupe_key, now_iso, rfc3339, trim
 from ado_plugin.workitems import (summary as wi_summary, work_item_assigned_event,
                                   work_item_mentioned_event, work_item_updated_event)
@@ -75,6 +77,36 @@ def test_work_item_mentioned_event():
                           "web_url": "https://dev.azure.com/myorg/Web/_workitems/edit/1234"}
     assert ev["occurred_at"] == "2026-12-11T09:02:11Z"          # the comment's time, RFC 3339
     assert len(ev["text"].encode()) < 64 * 1024                 # the hub's limit for text
+
+
+def test_query_events():
+    watch = QueryWatch(name="stale-features", wiql="q", title="Waits too long")
+    ev = query_event(watch, WI, ORG)
+    assert ev["type"] == "workitem.query.stale-features"
+    assert ev["dedupe_key"] == "ado:wiql:stale-features:1234:rev7"
+    assert ev["subject"] == "Waits too long: Bug 1234: Login page 500s"
+    assert ev["text"].split("\n")[:2] == ['Query "Waits too long": newly matches',
+                                          "Bug 1234: Login page 500s"]
+    assert ev["data"]["query"] == "stale-features" and ev["data"]["reason"] == "entered"
+    assert ev["data"]["id"] == 1234 and ev["data"]["state"] == "Active"
+    assert ev["occurred_at"] == "2026-12-11T08:00:00Z"
+
+    changed = query_event(QueryWatch(name="mine", wiql="q"), WI, ORG, "changed")
+    assert changed["subject"] == "mine: Bug 1234: Login page 500s"      # no title: the name
+    assert changed["text"].startswith('Query "mine": changed while matching\n')
+    assert changed["data"]["reason"] == "changed"
+
+    parent = {"id": 1200, "rev": 3, "fields": {"System.Title": "Login", "System.State": "In QA",
+                                                "System.WorkItemType": "Feature"}}
+    link = link_event(watch, parent, WI, "System.LinkTypes.Hierarchy-Forward", ORG)
+    assert link["dedupe_key"] == "ado:wiql:stale-features:1200-1234:rev7"
+    assert link["subject"] == "Waits too long: Bug 1234: Login page 500s"
+    assert link["text"].split("\n")[:2] == [
+        'Query "Waits too long": new link',
+        "Linked from Feature 1200: Login (System.LinkTypes.Hierarchy-Forward)"]
+    assert link["data"]["id"] == 1234 and link["data"]["rel"] == "System.LinkTypes.Hierarchy-Forward"
+    assert link["data"]["source"] == {"id": 1200, "title": "Login", "type": "Feature",
+                                      "state": "In QA"}
 
 
 PR = {

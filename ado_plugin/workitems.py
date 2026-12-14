@@ -158,7 +158,8 @@ def comment_summary(c: dict) -> dict:
     }
 
 
-def _event(wi: dict, org: str, type_: str, key: str) -> dict:
+def item_event(wi: dict, org: str, type_: str, key: str) -> dict:
+    """An event about one work item: its summary as subject, text and data."""
     s = summary(wi, org)
     subject = f"{s['type']} {s['id']}: {s['title']}".strip()
     lines = [
@@ -187,12 +188,12 @@ def _event(wi: dict, org: str, type_: str, key: str) -> dict:
 
 def work_item_assigned_event(wi: dict, org: str = "") -> dict:
     """A workitem.assigned event: a work item newly assigned to me."""
-    return _event(wi, org, "workitem.assigned", dedupe_key("ado:wi:assigned:", str(wi.get("id"))))
+    return item_event(wi, org, "workitem.assigned", dedupe_key("ado:wi:assigned:", str(wi.get("id"))))
 
 
 def work_item_updated_event(wi: dict, org: str = "") -> dict:
     """A workitem.updated event: a work item assigned to me that changed."""
-    return _event(wi, org, "workitem.updated",
+    return item_event(wi, org, "workitem.updated",
                   dedupe_key("ado:wi:", f"{wi.get('id')}:rev{_rev(wi)}"))
 
 

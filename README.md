@@ -57,6 +57,8 @@ Requests need `Authorization: Bearer <MCP_BEARER_TOKEN>`; `/healthz` is open.
 | `PLUGIN_MENTIONS_POLL_SECONDS` | `60` | mention poll interval |
 | `PLUGIN_PULLREQUESTS_POLL_SECONDS` | `60` | pull-request poll interval |
 | `PLUGIN_PIPELINES_POLL_SECONDS` | `120` | pipeline poll interval |
+| `PLUGIN_WIQL_WATCHERS` | — | your own WIQL queries as events (JSON, see below) |
+| `PLUGIN_WIQL_POLL_SECONDS` | `300` | poll interval of those queries, unless one sets its own |
 | `ADO_PLUGIN_NAME` / `ADO_PLUGIN_TITLE` | `azuredevops` / `Azure DevOps` | manifest name/title |
 
 ### MCP tools
@@ -138,6 +140,47 @@ lists me in its `mentions` and isn't my own. While nothing changes that is two
 requests per poll. A mention added by editing an older comment is not reported.
 "Me" is the PAT's account, by the id `ado_whoami` shows. See the
 [plugin contract](https://github.com/dseif0x/agents-operator/blob/main/docs/PLUGINS.md).
+
+### Your own queries as events
+
+`PLUGIN_WIQL_WATCHERS` turns WIQL queries into event types of their own, for
+what the built-in events don't cover ("a feature of mine waits for more than two
+weeks", "a bug without a parent was created"). It is a JSON list:
+
+```json
+[
+  {"name": "stale-features", "title": "Feature waits too long", "project": "Web",
+   "wiql": "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.WorkItemType] = 'Feature' AND [System.State] = 'Defined' AND [Microsoft.VSTS.Common.StateChangeDate] < @Today - 14"},
+  {"name": "my-features", "on": "change", "poll_seconds": 120,
+   "wiql": "SELECT [System.Id] FROM WorkItems WHERE [System.WorkItemType] = 'Feature' AND [System.CreatedBy] = @Me"}
+]
+```
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | yes | `a-z`, `0-9`, `-`, up to 40; the event type is `workitem.query.<name>` |
+| `wiql` | yes | the query; WIQL writes its strings in single quotes, so it sits well in JSON |
+| `title` | no | shown in the routine dialog and in the event's subject (default: the name) |
+| `project` | no | run the query in this project, which `@project` needs (default: the organisation) |
+| `on` | no | `enter` (default): an event when an item newly matches. `change`: also when a matching item changes |
+| `poll_seconds` | no | this query's interval (default `PLUGIN_WIQL_POLL_SECONDS`) |
+
+Each query runs in a thread of its own and baselines on its first poll: what
+matches then is not reported. After that an item that newly matches is one
+event, `dedupe_key` `ado:wiql:<name>:<id>:rev<System.Rev>`; one that leaves the
+result and matches again later is reported again. The event carries the item's
+summary like `workitem.assigned`, plus `data.query` (the name) and `data.reason`
+(`entered` or `changed`); the agent reads more with `wi_get`.
+
+A link query (`FROM WorkItemLinks`) is watched by its pairs: one event per new
+link, about the target, with the source in the text and in `data.source` and
+the link type in `data.rel` (`dedupe_key`
+`ado:wiql:<name>:<source>-<target>:rev<target's System.Rev>`). `on: change` has
+no effect there.
+
+At most 40 queries, and a query that matches more than 1000 items is not watched
+(a warning in the log says so): narrow it. A mistake in the JSON ends the start
+with a message that names the entry.
 
 ## Deployment
 

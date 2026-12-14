@@ -1,7 +1,7 @@
 """The MCP server builds against a fake Azure DevOps client (no network),
 disabled_tools hides a tool and read_only hides the writing ones. Also the
 plugin manifest shape."""
-from ado_plugin.config import Config
+from ado_plugin.config import Config, QueryWatch
 from ado_plugin.plugin import manifest
 from ado_plugin.server import build
 
@@ -95,6 +95,60 @@ def test_manifest_lists_mentions_only_when_asked_for():
     m = manifest(Config(plugin_events=("mentions",)))
     assert [e["type"] for e in m["events"]] == ["workitem.mentioned"]
     assert m["events"][0]["example"]["type"] == "workitem.mentioned"
+
+
+def test_manifest_lists_an_event_type_per_configured_query():
+    watches = (QueryWatch(name="stale-features", wiql="q", title="Waits too long"),
+               QueryWatch(name="mine", wiql="q", on="change"))
+    m = manifest(Config(plugin_events=("pipelines",), plugin_query_watches=watches))
+    assert [e["type"] for e in m["events"]] == ["build.failed", "workitem.query.stale-features",
+                                                "workitem.query.mine"]
+    stale, mine = m["events"][1:]
+    assert stale["title"] == "Waits too long" and mine["title"] == "mine"
+    assert "changed while matching" in mine["description"]
+    assert "changed while matching" not in stale["description"]
+    for e in (stale, mine):
+        assert e["example"]["type"] == e["type"]
+        assert e["example"]["data"]["query"] in ("stale-features", "mine")
+    # queries alone are a manifest too (the hub wants at least one event type)
+    only = manifest(Config(plugin_events=(), plugin_query_watches=watches[:1]))
+    assert [e["type"] for e in only["events"]] == ["workitem.query.stale-features"]
+
+
+def test_start_runs_a_watcher_per_family_and_per_query(monkeypatch):
+    from ado_plugin import plugin
+
+    class Client:
+        def __init__(self, url, token):
+            self.manifest = None
+
+        def start(self, m):
+            self.manifest = m
+
+        def emit(self, events):
+            return True
+
+    started = []
+
+    class Thread:
+        def __init__(self, target=None, name=None, daemon=None):
+            started.append(target.__self__)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(plugin, "PluginClient", Client)
+    monkeypatch.setattr(plugin.threading, "Thread", Thread)
+    cfg = Config(ado_org="X", plugin_url="http://hub", plugin_token="t",
+                 plugin_events=("workitems", "mentions"),
+                 plugin_query_watches=(QueryWatch(name="a", wiql="q"), QueryWatch(name="b", wiql="q")))
+    client = plugin.start(cfg, ado=FakeAdo())
+    assert [type(w).__name__ for w in started] == ["WorkItemWatcher", "MentionWatcher",
+                                                   "QueryWatcher", "QueryWatcher"]
+    assert [w.name for w in started[2:]] == ["query watcher a", "query watcher b"]
+    assert {e["type"] for e in client.manifest["events"]} == {
+        "workitem.assigned", "workitem.updated", "workitem.mentioned",
+        "workitem.query.a", "workitem.query.b"}
 
 
 def test_manifest_subset_of_events_and_mcp_block():
