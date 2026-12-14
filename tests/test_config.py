@@ -99,7 +99,8 @@ def test_query_watches_from_json():
     raw = """[
       {"name": "stale-features", "title": " Waits too long ", "project": "Web",
        "wiql": " SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Defined' "},
-      {"name": "mine", "wiql": "q", "on": "change", "poll_seconds": 120}
+      {"name": "mine", "wiql": "q", "on": "change", "poll_seconds": 120,
+       "fields": ["Custom.Release", " System.AreaPath "]}
     ]"""
     base = dict(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg")
     with env(**base, PLUGIN_WIQL_WATCHERS=raw, PLUGIN_WIQL_POLL_SECONDS="600"):
@@ -108,7 +109,8 @@ def test_query_watches_from_json():
         QueryWatch(name="stale-features", title="Waits too long", project="Web", on="enter",
                    wiql="SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Defined'",
                    poll_seconds=600),                       # the shared interval
-        QueryWatch(name="mine", wiql="q", on="change", poll_seconds=120))
+        QueryWatch(name="mine", wiql="q", on="change", poll_seconds=120,
+                   fields=("Custom.Release", "System.AreaPath")))
     assert cfg.plugin_query_watches[0].event_type == "workitem.query.stale-features"
     with env(**base, PLUGIN_WIQL_WATCHERS=None, PLUGIN_WIQL_POLL_SECONDS=None):
         assert Config.from_env().plugin_query_watches == ()
@@ -134,6 +136,8 @@ def test_query_watches_refuse_a_mistake_and_name_the_entry():
         ('[{"name": "a", "wiql": "q", "poll_seconds": "60"}]', "poll_seconds must be"),
         ('[{"name": "a", "wiql": "q", "poll_seconds": true}]', "poll_seconds must be"),
         ('[{"name": "a", "wiql": "q", "project": 5}]', "project must be text"),
+        ('[{"name": "a", "wiql": "q", "fields": "System.State"}]', "fields must be a list"),
+        ('[{"name": "a", "wiql": "q", "fields": ["System.State", ""]}]', "fields must be a list"),
         ("[" + ", ".join('{"name": "q%d", "wiql": "q"}' % i for i in range(41)) + "]",
          "at most 40 queries"),
     ]:

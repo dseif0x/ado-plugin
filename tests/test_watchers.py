@@ -19,6 +19,7 @@ class FakeAdo:
         self.queries = []        # every WIQL text, in call order
         self.query_projects = [] # the project of every WIQL call (None: the organisation)
         self.batch_reads = []    # the ids of every work_items call
+        self.batch_fields = []   # ... and the fields it asked for
         self.comments = {}       # work item id -> its comments, newest first
         self.comment_reads = []  # (project, id, top) per work_item_comments call
         self.me_id = "me-guid"
@@ -59,6 +60,7 @@ class FakeAdo:
         return self.versions.get(comment_id, [])
 
     def work_items(self, ids, fields=None):
+        self.batch_fields.append(list(fields or []))
         self.batch_reads.append(list(ids))
         return [self.wi[i] for i in ids if i in self.wi]
 
@@ -539,3 +541,19 @@ def test_query_watcher_does_not_watch_a_query_with_too_many_results():
     w.poll()
     assert w._baseline_done and got == []
     assert [len(ids) for ids in ado.batch_reads] == [200, 200, 50]   # the batch API's limit
+
+
+def test_query_watcher_reads_and_reports_the_extra_fields():
+    ado = FakeAdo()
+    watch = QueryWatch(name="release", wiql="q", fields=("Custom.Release", "system.state"))
+    w, got = _query_watcher(ado, watch)
+    item = _wi(1, 2)
+    item["fields"]["Custom.Release"] = "M1"
+    ado.wi = {1: item}
+    ado.wiql_queue += [[], [1]]
+    w.poll()
+    w.poll()
+    asked = ado.batch_fields[0]
+    assert asked[-1] == "Custom.Release" and "System.Title" in asked
+    assert [f.lower() for f in asked].count("system.state") == 1     # not asked for twice
+    assert got[0][0]["data"]["fields"] == {"Custom_Release": "M1", "system_state": "Active"}

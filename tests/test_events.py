@@ -96,6 +96,21 @@ def test_query_events():
     assert changed["text"].startswith('Query "mine": changed while matching\n')
     assert changed["data"]["reason"] == "changed"
 
+    # extra fields: lines in the text for those with a value, and data.fields with "_" for "."
+    rich = {**WI, "fields": {**WI["fields"], "Custom.Release": "M1", "System.ChangedBy": {
+        "displayName": "Alex Weber", "uniqueName": "alex@x", "id": "aaaa-1111", "imageUrl": "x"},
+        "System.Description": "d" * 9000}}
+    more = QueryWatch(name="m", wiql="q", fields=("Custom.Release", "System.ChangedBy",
+                                                   "Custom.Team", "System.Description"))
+    ev = query_event(more, rich, ORG)
+    assert ev["data"]["fields"] == {
+        "Custom_Release": "M1", "Custom_Team": None, "System_Description": "d" * 3999 + "…",
+        "System_ChangedBy": {"id": "aaaa-1111", "displayName": "Alex Weber", "uniqueName": "alex@x"}}
+    tail = ev["text"].split("\n")[-3:]
+    assert tail[:2] == ["Custom.Release: M1", "System.ChangedBy: Alex Weber"]
+    assert tail[2].startswith("System.Description: ddd") and "Custom.Team" not in ev["text"]
+    assert "fields" not in query_event(watch, rich, ORG)["data"]         # none asked for
+
     parent = {"id": 1200, "rev": 3, "fields": {"System.Title": "Login", "System.State": "In QA",
                                                 "System.WorkItemType": "Feature"}}
     link = link_event(watch, parent, WI, "System.LinkTypes.Hierarchy-Forward", ORG)
@@ -107,6 +122,7 @@ def test_query_events():
     assert link["data"]["id"] == 1234 and link["data"]["rel"] == "System.LinkTypes.Hierarchy-Forward"
     assert link["data"]["source"] == {"id": 1200, "title": "Login", "type": "Feature",
                                       "state": "In QA"}
+    assert link_event(more, parent, rich, "x", ORG)["data"]["fields"]["Custom_Release"] == "M1"
 
 
 PR = {

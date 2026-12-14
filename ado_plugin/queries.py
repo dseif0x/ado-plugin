@@ -11,18 +11,42 @@ import logging
 from .config import QueryWatch
 from .plugin import _BaseWatcher
 from .util import dedupe_key, trim
-from .workitems import WI_FIELDS, _rev, is_link_query, item_event, link_rows, summary
+from .workitems import (WI_FIELDS, _rev, is_link_query, item_event, link_rows, pick_fields,
+                        summary)
 
 log = logging.getLogger("ado-plugin.queries")
 
 MAX_RESULTS = 1000   # a query matching more than this is not watched (logged)
 BATCH = 200          # the batch API's limit of ids per request
+FIELD_TEXT = 4000    # how much of one extra field's text goes into an event
 
 
 def _key(watch: QueryWatch, what: str, wi: dict) -> str:
     # The revision is part of the key: an item that leaves the result and comes
     # back later (changed in between) is reported again, a resend is not.
     return dedupe_key("ado:wiql:", f"{watch.name}:{what}:rev{_rev(wi)}")
+
+
+def _add_fields(ev: dict, watch: QueryWatch, wi: dict) -> None:
+    """Puts the watch's extra fields into an event: as "<name>: <value>" lines
+    at the end of the text (those that have a value) and under data.fields.
+    There a dot in the reference name becomes "_", as a routine's filter and
+    placeholders address data by dotted paths: data.fields.Custom_Release."""
+    if not watch.fields:
+        return
+    picked = pick_fields(wi, watch.fields)
+    for name, value in picked.items():
+        if isinstance(value, str):
+            picked[name] = trim(value, FIELD_TEXT)
+    ev["data"]["fields"] = {name.replace(".", "_"): value for name, value in picked.items()}
+    lines = []
+    for name, value in picked.items():
+        if isinstance(value, dict):       # a person
+            value = value.get("displayName") or value.get("uniqueName") or ""
+        if value not in (None, ""):
+            lines.append(f"{name}: {value}")
+    if lines:
+        ev["text"] += "\n" + "\n".join(lines)
 
 
 def query_event(watch: QueryWatch, wi: dict, org: str = "", reason: str = "entered") -> dict:
@@ -34,6 +58,7 @@ def query_event(watch: QueryWatch, wi: dict, org: str = "", reason: str = "enter
     ev["text"] = f'Query "{label}": {what}\n' + ev["text"]
     ev["subject"] = trim(f"{label}: {ev['subject']}", 200)
     ev["data"].update({"query": watch.name, "reason": reason})
+    _add_fields(ev, watch, wi)
     return ev
 
 
@@ -50,6 +75,7 @@ def link_event(watch: QueryWatch, source: dict, target: dict, rel: str, org: str
     ev["data"].update({"query": watch.name, "reason": "entered", "rel": rel,
                        "source": {"id": s["id"], "title": s["title"], "type": s["type"],
                                   "state": s["state"]}})
+    _add_fields(ev, watch, target)
     return ev
 
 
@@ -72,9 +98,11 @@ class QueryWatcher(_BaseWatcher):
 
     def _read(self, ids) -> dict:
         ids = list(dict.fromkeys(ids))
+        have = {f.lower() for f in WI_FIELDS}
+        fields = WI_FIELDS + tuple(f for f in self._watch.fields if f.lower() not in have)
         out: dict = {}
         for i in range(0, len(ids), BATCH):
-            for wi in self._ado.work_items(ids[i:i + BATCH], fields=WI_FIELDS):
+            for wi in self._ado.work_items(ids[i:i + BATCH], fields=fields):
                 out[wi.get("id")] = wi
         return out
 

@@ -181,6 +181,7 @@ weeks", "a bug without a parent was created"). It is a JSON list:
 | `project` | no | run the query in this project, which `@project` needs (default: the organisation) |
 | `on` | no | `enter` (default): an event when an item newly matches. `change`: also when a matching item changes |
 | `poll_seconds` | no | this query's interval (default `PLUGIN_WIQL_POLL_SECONDS`) |
+| `fields` | no | more fields for the event, by reference name, e.g. `["Custom.Release", "System.AreaPath"]` |
 
 Each query runs in a thread of its own and baselines on its first poll: what
 matches then is not reported. After that an item that newly matches is one
@@ -188,6 +189,12 @@ event, `dedupe_key` `ado:wiql:<name>:<id>:rev<System.Rev>`; one that leaves the
 result and matches again later is reported again. The event carries the item's
 summary like `workitem.assigned`, plus `data.query` (the name) and `data.reason`
 (`entered` or `changed`); the agent reads more with `wi_get`.
+
+With `fields` the event also carries those fields of the item: as
+`<reference name>: <value>` lines at the end of the text, and under
+`data.fields` with the dots of the name written as `_`
+(`data.fields.Custom_Release`), so a routine can filter on them and use them as
+placeholders. For a link they are the target's fields.
 
 A link query (`FROM WorkItemLinks`) is watched by its pairs: one event per new
 link, about the target, with the source in the text and in `data.source` and

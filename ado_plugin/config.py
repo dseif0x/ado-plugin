@@ -17,7 +17,7 @@ API_VERSION = "7.1"
 
 MAX_QUERY_WATCHES = 40   # the hub takes 50 event types; the built-in ones need six
 _WATCH_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-_WATCH_KEYS = {"name", "wiql", "title", "project", "on", "poll_seconds"}
+_WATCH_KEYS = {"name", "wiql", "title", "project", "on", "poll_seconds", "fields"}
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ class QueryWatch:
     project: str = ""         # run the query in this project (needed for @project)
     on: str = "enter"         # "enter": newly matching; "change": also changed while matching
     poll_seconds: int = 300
+    fields: tuple[str, ...] = ()   # extra fields to put into the events, by reference name
 
     @property
     def event_type(self) -> str:
@@ -37,7 +38,7 @@ class QueryWatch:
 
 def parse_query_watches(raw: str, default_poll: int = 300) -> tuple[QueryWatch, ...]:
     """PLUGIN_WIQL_WATCHERS: a JSON list of {"name", "wiql"} objects, optionally
-    with "title", "project", "on" and "poll_seconds". A mistake ends the start
+    with "title", "project", "on", "poll_seconds" and "fields". A mistake ends the start
     with a message naming the entry, rather than a watcher that never fires."""
     def bad(msg: str) -> SystemExit:
         return SystemExit(f"PLUGIN_WIQL_WATCHERS: {msg}")
@@ -75,8 +76,12 @@ def parse_query_watches(raw: str, default_poll: int = 300) -> tuple[QueryWatch, 
         for key in ("title", "project"):
             if not isinstance(e.get(key, ""), str):
                 raise bad(f"{where}: {key} must be text")
+        fields = e.get("fields", [])
+        if not isinstance(fields, list) or not all(isinstance(f, str) and f.strip() for f in fields):
+            raise bad(f"{where}: fields must be a list of field reference names")
         out.append(QueryWatch(name=name, wiql=wiql.strip(), title=e.get("title", "").strip(),
-                              project=e.get("project", "").strip(), on=on, poll_seconds=poll))
+                              project=e.get("project", "").strip(), on=on, poll_seconds=poll,
+                              fields=tuple(f.strip() for f in fields)))
     return tuple(out)
 
 
