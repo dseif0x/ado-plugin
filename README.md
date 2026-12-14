@@ -80,9 +80,12 @@ Pipelines / builds: `pipeline_runs`, `build_get`, `build_log`.
 | `relations` | `parent` (an id or `null`), `children` (ids) and `links`: every other link, `{type, rel, id}` for a work item (Related, ...), `{type, rel, url}` for a pull request, commit or attachment |
 | `as_of` | nothing: it reads the item as it was at that time (ISO-8601, UTC), e.g. a second before `Microsoft.VSTS.Common.StateChangeDate` to see the previous state |
 
-`wi_query` runs raw WIQL and returns up to 200 results. With `project` the
-query runs in that project and may use the `@project` macro; without it, it
-covers the organisation.
+`wi_query` runs raw WIQL and returns up to `top` results (default 200, at most
+1000). With `project` the query runs in that project and may use the `@project`
+macro; without it, it covers the organisation. `team` (with `project`) is for a
+team's macros such as `@CurrentIteration`. `time_precision` compares date fields
+by the second, so a query may name a time of day; by default WIQL compares days
+and refuses a time.
 
 | Query | Result |
 | --- | --- |

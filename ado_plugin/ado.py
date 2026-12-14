@@ -20,6 +20,7 @@ log = logging.getLogger("ado-plugin.ado")
 
 MAX_RETRIES = 4
 JSON_PATCH = "application/json-patch+json"
+BATCH_IDS = 200       # the work-item batch API's limit of ids per request
 # The work-item comments API is still a preview surface in 7.1.
 COMMENTS_API_VERSION = "7.1-preview.4"
 
@@ -108,22 +109,35 @@ class AdoClient:
         return self.get(f"/{project}/_apis/git/repositories").get("value", [])
 
     # ---- work items ----------------------------------------------------
-    def wiql(self, query: str, project: str | None = None) -> dict:
-        """Run a WIQL query. Org-level by default; pass a project to scope it.
-        Returns {workItems: [{id, url}], ...}; a link query (FROM WorkItemLinks)
-        returns {workItemRelations: [{rel, source: {id}, target: {id}}], ...}."""
-        path = f"/{project}/_apis/wit/wiql" if project else "/_apis/wit/wiql"
-        return self.post(path, {"query": query})
+    def wiql(self, query: str, project: str | None = None, team: str | None = None,
+             top: int | None = None, time_precision: bool = False) -> dict:
+        """Run a WIQL query. Org-level by default; pass a project to scope it
+        (@project), and a team in it for the team's macros (@CurrentIteration).
+        `top` caps the results; `time_precision` compares date fields by the
+        second instead of by the day. Returns {workItems: [{id, url}], ...}; a
+        link query (FROM WorkItemLinks) returns
+        {workItemRelations: [{rel, source: {id}, target: {id}}], ...}."""
+        if team and not project:
+            raise ValueError("a team needs its project")
+        scope = "".join(f"/{part}" for part in (project, team) if part)
+        params: dict[str, Any] = {}
+        if top:
+            params["$top"] = top
+        if time_precision:
+            params["timePrecision"] = "true"
+        return self.post(f"{scope}/_apis/wit/wiql", {"query": query}, params=params)
 
     def work_items(self, ids: Iterable[int], fields: Iterable[str] | None = None) -> list[dict]:
-        """Batch-get work items (up to 200 ids) with the given fields."""
+        """Batch-get work items with the given fields; the API takes 200 ids
+        per request, so a longer list is read in several."""
         ids = [i for i in ids]
-        if not ids:
-            return []
-        body: dict[str, Any] = {"ids": ids}
-        if fields:
-            body["fields"] = list(fields)
-        return self.post("/_apis/wit/workitemsbatch", body).get("value", [])
+        out: list[dict] = []
+        for start in range(0, len(ids), BATCH_IDS):
+            body: dict[str, Any] = {"ids": ids[start:start + BATCH_IDS]}
+            if fields:
+                body["fields"] = list(fields)
+            out.extend(self.post("/_apis/wit/workitemsbatch", body).get("value", []))
+        return out
 
     def work_item(self, id: int, as_of: str | None = None) -> dict:
         """One work item with all fields and relations. `as_of` (an ISO-8601 UTC

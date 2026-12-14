@@ -23,6 +23,8 @@ WI_FIELDS = (
 REL_PARENT = "System.LinkTypes.Hierarchy-Reverse"
 REL_CHILD = "System.LinkTypes.Hierarchy-Forward"
 
+MAX_QUERY_RESULTS = 1000   # the most wi_query returns, whatever `top` asks for
+
 MY_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me "
            "ORDER BY [System.ChangedDate] DESC")
 # WIQL compares System.ChangedDate with DATE precision: a time-of-day literal is

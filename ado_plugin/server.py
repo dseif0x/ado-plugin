@@ -107,8 +107,9 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
     @read_tool
-    def wi_query(wiql: str, fields: list[str] | None = None, project: str = "") -> list[dict]:
-        """Run a raw WIQL query (up to 200 results). A query over work items
+    def wi_query(wiql: str, fields: list[str] | None = None, project: str = "",
+                 team: str = "", top: int = 200, time_precision: bool = False) -> list[dict]:
+        """Run a raw WIQL query (`top` results, default 200, at most 1000). A query over work items
         (SELECT [System.Id] FROM WorkItems WHERE ...) returns a summary per item;
         with `fields` it returns {"id", "fields"} instead, with the named fields
         by reference name (e.g. System.State, Custom.Release; null if the item
@@ -117,21 +118,25 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         without source is a source-side item by itself. With `fields`, each row
         also has the fields of its target. `project` runs the query in that
         project, which the @project macro needs; without it the query covers
-        the organisation."""
-        res = ado.wiql(wiql, project=project or None)
+        the organisation. `team` (with `project`) is for a team's macros such
+        as @CurrentIteration. `time_precision` compares date fields by the
+        second, so a query may name a time of day; otherwise only days."""
+        limit = max(1, min(top, workitems.MAX_QUERY_RESULTS))
+        res = ado.wiql(wiql, project=project or None, team=team or None, top=limit,
+                       time_precision=time_precision)
 
         def read(ids: list[int]) -> dict:
             ids = list(dict.fromkeys(ids))
             return {wi.get("id"): wi for wi in ado.work_items(ids, fields=fields)} if ids else {}
 
         if workitems.is_link_query(res):
-            rows = workitems.link_rows(res)[:200]
+            rows = workitems.link_rows(res)[:limit]
             if fields:
                 items = read([r["target"] for r in rows])
                 for r in rows:
                     r["fields"] = workitems.pick_fields(items.get(r["target"], {}), fields)
             return rows
-        ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")][:200]
+        ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")][:limit]
         if fields:
             items = read(ids)
             return [{"id": i, "fields": workitems.pick_fields(items.get(i, {}), fields)} for i in ids]

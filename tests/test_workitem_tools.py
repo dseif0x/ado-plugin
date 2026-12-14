@@ -100,10 +100,12 @@ class FakeAdo:
         self.item = FEATURE
         self.comments = COMMENTS
         self.wiql_answer = FLAT
+        self.wiql_options = []   # team, top and time_precision of every wiql call
         self.items = {}          # id -> work item of the batch API
 
-    def wiql(self, query, project=None):
+    def wiql(self, query, project=None, team=None, top=None, time_precision=False):
         self.calls.append(("wiql", query) if project is None else ("wiql", query, project))
+        self.wiql_options.append({"team": team, "top": top, "time_precision": time_precision})
         return self.wiql_answer
 
     def work_items(self, ids, fields=None):
@@ -400,3 +402,26 @@ def test_wi_comments_pages_with_the_continuation_token():
     assert last["continuation_token"] == ""
     assert ado.calls == [("work_item_comments", "Web", 1234, 2),
                          ("work_item_comments", "Web", 1234, 2, "page-2")]
+
+
+def test_wi_query_top_team_and_time_precision():
+    ado = FakeAdo()
+    ado.wiql_answer = {"queryResultType": "workItem",
+                       "workItems": [{"id": i} for i in range(1, 1501)]}
+    mcp, _ = server(ado)
+    assert len(call(mcp, "wi_query", wiql="q", fields=["System.State"])) == 200     # the default
+    assert len(call(mcp, "wi_query", wiql="q", fields=["System.State"], top=450)) == 450
+    assert len(call(mcp, "wi_query", wiql="q", fields=["System.State"], top=5000)) == 1000
+    assert len(call(mcp, "wi_query", wiql="q", fields=["System.State"], top=0)) == 1
+    call(mcp, "wi_query", wiql="q", fields=["System.State"], project="Web", team="Web Team",
+         time_precision=True)
+    assert ado.wiql_options == [
+        {"team": None, "top": 200, "time_precision": False},
+        {"team": None, "top": 450, "time_precision": False},
+        {"team": None, "top": 1000, "time_precision": False},
+        {"team": None, "top": 1, "time_precision": False},
+        {"team": "Web Team", "top": 200, "time_precision": True}]
+    ado.wiql_answer = {"queryResultType": "workItemLink", "workItemRelations": [
+        {"rel": "System.LinkTypes.Related", "source": {"id": 1}, "target": {"id": i}}
+        for i in range(2, 502)]}
+    assert len(call(mcp, "wi_query", wiql="q", top=300)) == 300
