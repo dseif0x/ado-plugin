@@ -1,9 +1,11 @@
+from ado_plugin.config import QueryWatch
 from ado_plugin.pipelines import build_failed_event, summary as build_summary
 from ado_plugin.pullrequests import (pr_review_requested_event, pr_updated_event,
                                      summary as pr_summary)
+from ado_plugin.queries import link_event, query_event
 from ado_plugin.util import dedupe_key, now_iso, rfc3339, trim
 from ado_plugin.workitems import (summary as wi_summary, work_item_assigned_event,
-                                  work_item_updated_event)
+                                  work_item_mentioned_event, work_item_updated_event)
 
 ORG = "myorg"
 
@@ -53,6 +55,74 @@ def test_work_item_summary_and_events():
     # a different revision yields a different dedupe key
     wi8 = {**WI, "fields": {**WI["fields"], "System.Rev": 8}}
     assert work_item_updated_event(wi8, ORG)["dedupe_key"] == "ado:wi:1234:rev8"
+
+
+def test_work_item_mentioned_event():
+    comment = {"id": 9002, "format": "html", "createdDate": "2026-12-11T10:02:11.5+01:00",
+               "text": '<a href="#" data-vss-mention="version:2.0,me-guid">@Me</a> ' + "x" * 9000,
+               "createdBy": {"id": "ALEX-GUID", "displayName": "Alex Weber"},
+               "mentions": [{"artifactId": "me-guid", "artifactType": "Person"}]}
+    ev = work_item_mentioned_event(WI, comment, ORG)
+    assert ev["type"] == "workitem.mentioned"
+    assert ev["dedupe_key"] == "ado:wi:1234:mention:9002"       # stable per comment
+    assert ev["subject"] == "Mentioned in Bug 1234: Login page 500s"
+    lines = ev["text"].split("\n")
+    assert lines[0] == "Alex Weber mentioned me in Bug 1234: Login page 500s"
+    assert "https://dev.azure.com/myorg/Web/_workitems/edit/1234" in lines
+    assert lines[-1].startswith('<a href="#" data-vss-mention') and len(lines[-1]) == 8000
+    assert ev["data"] == {"id": 1234, "title": "Login page 500s", "type": "Bug", "state": "Active",
+                          "project": "Web", "comment_id": 9002, "author": "Alex Weber",
+                          "author_id": "alex-guid", "created": "2026-12-11T10:02:11.5+01:00",
+                          "format": "html", "edited": False,
+                          "web_url": "https://dev.azure.com/myorg/Web/_workitems/edit/1234"}
+    assert ev["occurred_at"] == "2026-12-11T09:02:11Z"          # the comment's time, RFC 3339
+    assert len(ev["text"].encode()) < 64 * 1024                 # the hub's limit for text
+
+
+def test_query_events():
+    watch = QueryWatch(name="stale-features", wiql="q", title="Waits too long")
+    ev = query_event(watch, WI, ORG)
+    assert ev["type"] == "workitem.query.stale-features"
+    assert ev["dedupe_key"] == "ado:wiql:stale-features:1234:rev7"
+    assert ev["subject"] == "Waits too long: Bug 1234: Login page 500s"
+    assert ev["text"].split("\n")[:2] == ['Query "Waits too long": newly matches',
+                                          "Bug 1234: Login page 500s"]
+    assert ev["data"]["query"] == "stale-features" and ev["data"]["reason"] == "entered"
+    assert ev["data"]["id"] == 1234 and ev["data"]["state"] == "Active"
+    assert ev["occurred_at"] == "2026-12-11T08:00:00Z"
+
+    changed = query_event(QueryWatch(name="mine", wiql="q"), WI, ORG, "changed")
+    assert changed["subject"] == "mine: Bug 1234: Login page 500s"      # no title: the name
+    assert changed["text"].startswith('Query "mine": changed while matching\n')
+    assert changed["data"]["reason"] == "changed"
+
+    # extra fields: lines in the text for those with a value, and data.fields with "_" for "."
+    rich = {**WI, "fields": {**WI["fields"], "Custom.Release": "M1", "System.ChangedBy": {
+        "displayName": "Alex Weber", "uniqueName": "alex@x", "id": "aaaa-1111", "imageUrl": "x"},
+        "System.Description": "d" * 9000}}
+    more = QueryWatch(name="m", wiql="q", fields=("Custom.Release", "System.ChangedBy",
+                                                   "Custom.Team", "System.Description"))
+    ev = query_event(more, rich, ORG)
+    assert ev["data"]["fields"] == {
+        "Custom_Release": "M1", "Custom_Team": None, "System_Description": "d" * 3999 + "…",
+        "System_ChangedBy": {"id": "aaaa-1111", "displayName": "Alex Weber", "uniqueName": "alex@x"}}
+    tail = ev["text"].split("\n")[-3:]
+    assert tail[:2] == ["Custom.Release: M1", "System.ChangedBy: Alex Weber"]
+    assert tail[2].startswith("System.Description: ddd") and "Custom.Team" not in ev["text"]
+    assert "fields" not in query_event(watch, rich, ORG)["data"]         # none asked for
+
+    parent = {"id": 1200, "rev": 3, "fields": {"System.Title": "Login", "System.State": "In QA",
+                                                "System.WorkItemType": "Feature"}}
+    link = link_event(watch, parent, WI, "System.LinkTypes.Hierarchy-Forward", ORG)
+    assert link["dedupe_key"] == "ado:wiql:stale-features:1200-1234:rev7"
+    assert link["subject"] == "Waits too long: Bug 1234: Login page 500s"
+    assert link["text"].split("\n")[:2] == [
+        'Query "Waits too long": new link',
+        "Linked from Feature 1200: Login (System.LinkTypes.Hierarchy-Forward)"]
+    assert link["data"]["id"] == 1234 and link["data"]["rel"] == "System.LinkTypes.Hierarchy-Forward"
+    assert link["data"]["source"] == {"id": 1200, "title": "Login", "type": "Feature",
+                                      "state": "In QA"}
+    assert link_event(more, parent, rich, "x", ORG)["data"]["fields"]["Custom_Release"] == "M1"
 
 
 PR = {
