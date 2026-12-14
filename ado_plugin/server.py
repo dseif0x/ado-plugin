@@ -10,6 +10,7 @@ import logging
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
@@ -57,13 +58,25 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
     org = cfg.ado_org
     enabled = lambda name: name not in cfg.disabled_tools  # noqa: E731
 
-    def tool(fn):
-        if enabled(fn.__name__):
-            mcp.tool()(_guard(fn))
+    # Every tool is registered as reading or as writing; there is no neutral
+    # decorator, so a new tool can't skip the choice. Read-only mode hides the
+    # writing ones by this mark, not by their names.
+    def _register(fn, writes: bool):
+        if enabled(fn.__name__) and not (writes and cfg.read_only):
+            mcp.tool(annotations=ToolAnnotations(readOnlyHint=not writes))(_guard(fn))
         return fn
 
+    def read_tool(fn):
+        """A tool that only reads from Azure DevOps."""
+        return _register(fn, writes=False)
+
+    def write_tool(fn):
+        """A tool that changes something in Azure DevOps (creates, updates,
+        comments): hidden when ADO_PLUGIN_READ_ONLY is set."""
+        return _register(fn, writes=True)
+
     # ---- account & projects --------------------------------------------
-    @tool
+    @read_tool
     def ado_whoami() -> dict:
         """Read-only: the authenticated Azure DevOps identity and the org."""
         u = ado.me()
@@ -72,13 +85,13 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
                 "account": account.get("$value"), "descriptor": u.get("descriptor"),
                 "org": org}
 
-    @tool
+    @read_tool
     def project_list() -> list[dict]:
         """List the projects in the organisation (id, name, state, description)."""
         return [{"id": p.get("id"), "name": p.get("name"), "state": p.get("state"),
                  "description": p.get("description")} for p in ado.projects()]
 
-    @tool
+    @read_tool
     def repo_list(project: str) -> list[dict]:
         """List the Git repositories in a project (id, name, default_branch, url)."""
         return [{"id": r.get("id"), "name": r.get("name"),
@@ -86,14 +99,14 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
                 for r in ado.repositories(project)]
 
     # ---- work items ----------------------------------------------------
-    @tool
+    @read_tool
     def wi_my(limit: int = 50) -> list[dict]:
         """List the work items assigned to me (newest change first)."""
         res = ado.wiql(workitems.MY_WIQL)
         ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")][:max(1, limit)]
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
-    @tool
+    @read_tool
     def wi_query(wiql: str, fields: list[str] | None = None) -> list[dict]:
         """Run a raw WIQL query (up to 200 results). A query over work items
         (SELECT [System.Id] FROM WorkItems WHERE ...) returns a summary per item;
@@ -122,7 +135,7 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
             return [{"id": i, "fields": workitems.pick_fields(items.get(i, {}), fields)} for i in ids]
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
-    @tool
+    @read_tool
     def wi_get(id: int, fields: list[str] | None = None, relations: bool = False,
                as_of: str = "") -> dict:
         """Read one work item by id. Without options: a summary (title, type,
@@ -139,7 +152,7 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
             out.update(workitems.hierarchy(wi))
         return out
 
-    @tool
+    @write_tool
     def wi_create(project: str, type: str, title: str, description: str = "",
                   assigned_to: str = "", fields: dict | None = None) -> dict:
         """Create a work item in a project. `type` is the work-item type name
@@ -155,20 +168,20 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
             patch.append({"op": "add", "path": f"/fields/{k}", "value": v})
         return workitems.summary(ado.create_work_item(project, type, patch), org)
 
-    @tool
+    @write_tool
     def wi_update(id: int, fields: dict) -> dict:
         """Change fields of a work item by id. `fields` maps reference names to
         values, e.g. {"System.State": "Resolved", "System.AssignedTo": "me@x"}."""
         patch = [{"op": "add", "path": f"/fields/{k}", "value": v} for k, v in fields.items()]
         return workitems.summary(ado.update_work_item(id, patch), org)
 
-    @tool
+    @write_tool
     def wi_comment(project: str, id: int, text: str) -> dict:
         """Add a comment to a work item (in the item's project)."""
         out = ado.add_work_item_comment(project, id, text)
         return {"id": out.get("id"), "work_item_id": id, "text": out.get("text", text)}
 
-    @tool
+    @read_tool
     def wi_comments(project: str, id: int, top: int = 10) -> dict:
         """Read the comments of a work item (in the item's project), newest
         first, at most `top`. Each has id, author and author_id, created,
@@ -180,7 +193,7 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
                 "comments": [workitems.comment_summary(c) for c in res.get("comments", [])]}
 
     # ---- pull requests -------------------------------------------------
-    @tool
+    @read_tool
     def pr_list(project: str, status: str = "active", mine: bool = True) -> list[dict]:
         """List pull requests in a project. `status` is active, completed,
         abandoned or all. With `mine`, only PRs I review or created; otherwise
@@ -195,12 +208,12 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
                 out[pr.get("pullRequestId")] = pr
         return [pullrequests.summary(pr, org) for pr in out.values()]
 
-    @tool
+    @read_tool
     def pr_get(project: str, repo: str, id: int) -> dict:
         """Read one pull request by project, repository (name or id) and PR id."""
         return pullrequests.summary(ado.pull_request(project, repo, id), org)
 
-    @tool
+    @read_tool
     def pr_threads(project: str, repo: str, id: int) -> list[dict]:
         """List the comment threads on a pull request (id, status, comments)."""
         out = []
@@ -212,14 +225,14 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
                                      for c in t.get("comments", [])]})
         return out
 
-    @tool
+    @write_tool
     def pr_comment(project: str, repo: str, id: int, text: str) -> dict:
         """Add a comment (a new thread) to a pull request."""
         out = ado.create_pr_thread(project, repo, id, text)
         return {"thread_id": out.get("id"), "pull_request_id": id, "status": out.get("status")}
 
     # ---- pipelines / builds --------------------------------------------
-    @tool
+    @read_tool
     def pipeline_runs(project: str, result: str | None = None, top: int = 20) -> list[dict]:
         """List recent pipeline/build runs in a project (newest finish first).
         `result` filters by outcome: succeeded, failed, canceled,
@@ -230,12 +243,12 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
             params["resultFilter"] = result
         return [pipelines.summary(b) for b in ado.builds(project, params)]
 
-    @tool
+    @read_tool
     def build_get(project: str, id: int) -> dict:
         """Read one build/pipeline run by id."""
         return pipelines.summary(ado.build(project, id))
 
-    @tool
+    @read_tool
     def build_log(project: str, id: int) -> dict:
         """Read a build's logs: the list of logs and the text of the last one."""
         logs = ado.build_logs(project, id)
@@ -270,7 +283,8 @@ def main() -> None:
     elif cfg.plugin_url or cfg.plugin_token:
         log.warning("plugin mode off: needs both AGENTS_OPERATOR_URL and AGENTS_OPERATOR_PLUGIN_TOKEN")
 
-    log.info("ado-plugin listening on %s:%s (mcp at /mcp); org %s", cfg.host, cfg.port, cfg.ado_org)
+    log.info("ado-plugin listening on %s:%s (mcp at /mcp); org %s%s", cfg.host, cfg.port, cfg.ado_org,
+             "; read-only (no tool that writes)" if cfg.read_only else "")
     uvicorn.run(app, host=cfg.host, port=cfg.port, log_level="info")
 
 

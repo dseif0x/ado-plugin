@@ -22,6 +22,8 @@ class Config:
     projects: tuple[str, ...] = ()
     # Comma-separated list of MCP tools to disable, e.g. "wi_create".
     disabled_tools: tuple[str, ...] = ()
+    # Hide every tool that changes something in Azure DevOps (ADO_PLUGIN_READ_ONLY).
+    read_only: bool = False
     host: str = "0.0.0.0"
     port: int = 8080
 
@@ -54,6 +56,11 @@ class Config:
         def csv(name: str, default: str = "") -> tuple[str, ...]:
             return tuple(t.strip() for t in os.environ.get(name, default).split(",") if t.strip())
 
+        def flag(name: str) -> bool:
+            # A safety switch errs on the safe side: on for any value that isn't
+            # plainly "off", so a typo doesn't leave it off unnoticed.
+            return os.environ.get(name, "").strip().lower() not in ("", "0", "false", "no", "off")
+
         org = os.environ.get("ADO_ORG", "").strip()
         if require_secrets and not org:
             raise SystemExit("missing required env var ADO_ORG")
@@ -73,6 +80,7 @@ class Config:
             bearer_token=bearer,
             projects=csv("ADO_PROJECTS"),
             disabled_tools=csv("ADO_PLUGIN_DISABLED_TOOLS"),
+            read_only=flag("ADO_PLUGIN_READ_ONLY"),
             host=os.environ.get("HOST", "0.0.0.0"),
             port=int(os.environ.get("PORT", "8080")),
             plugin_url=os.environ.get("AGENTS_OPERATOR_URL", "").strip(),

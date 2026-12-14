@@ -51,6 +51,18 @@ def test_projects_and_disabled_tools_csv():
     assert cfg.disabled_tools == ("wi_create", "pr_comment")
 
 
+def test_read_only_is_off_by_default_and_on_for_anything_but_a_plain_no():
+    base = dict(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg")
+    with env(**base, ADO_PLUGIN_READ_ONLY=None):
+        assert Config.from_env().read_only is False
+    for off in ("", " ", "0", "false", "False", "no", "off"):
+        with env(**base, ADO_PLUGIN_READ_ONLY=off):
+            assert Config.from_env().read_only is False, off
+    for on in ("1", "true", "TRUE", "yes", "on", "enabled", "ture"):
+        with env(**base, ADO_PLUGIN_READ_ONLY=on):
+            assert Config.from_env().read_only is True, on
+
+
 def test_pat_required_to_serve_but_not_for_check():
     with env(ADO_PAT=None, MCP_BEARER_TOKEN="b", ADO_ORG="myorg"):
         try:

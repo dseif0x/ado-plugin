@@ -17,6 +17,8 @@ sent as HTTP Basic with an empty username and the PAT as the password
 - **Code** — Read & Write (pull requests)
 - **Build** — Read
 
+With `ADO_PLUGIN_READ_ONLY` set (see below), Read is enough for all three.
+
 The REST base is `https://dev.azure.com/{org}`, API version `7.1`. The MCP
 endpoint itself is guarded by a separate static bearer token (`MCP_BEARER_TOKEN`).
 
@@ -45,6 +47,7 @@ Requests need `Authorization: Bearer <MCP_BEARER_TOKEN>`; `/healthz` is open.
 | `MCP_BEARER_TOKEN` | — (required to serve) | guards the MCP endpoint |
 | `ADO_PROJECTS` | — (all projects) | CSV of projects the plugin watchers look at |
 | `ADO_PLUGIN_DISABLED_TOOLS` | — | CSV of tools to hide, e.g. `wi_create` |
+| `ADO_PLUGIN_READ_ONLY` | — (off) | `true` hides every tool that writes |
 | `HOST` / `PORT` | `0.0.0.0` / `8080` | listen address |
 | `AGENTS_OPERATOR_URL` | — | the hub's base URL (plugin mode) |
 | `AGENTS_OPERATOR_PLUGIN_TOKEN` | — | the plugin token (plugin mode) |
@@ -90,6 +93,16 @@ the text as stored and `mentions`. To find who a comment mentions, read
 parsing the text: the two formats write a mention differently.
 
 Hide any tool with `ADO_PLUGIN_DISABLED_TOOLS` (comma-separated).
+
+**Read-only mode:** `ADO_PLUGIN_READ_ONLY=true` hides every tool that changes
+something in Azure DevOps (today `wi_create`, `wi_update`, `wi_comment`,
+`pr_comment`), for an agent that should only look. Any value other than empty,
+`0`, `false`, `no` or `off` turns it on. Each tool is marked as reading or
+writing where it is defined (`@read_tool` / `@write_tool` in `server.py`) and
+announces that mark as the MCP `readOnlyHint`; the mode goes by the mark, not by
+tool names, so a writing tool added later is covered. `ADO_PLUGIN_DISABLED_TOOLS`
+keeps working next to it. The plugin events are not affected. The mode only
+hides tools: for a hard limit, also give the PAT read-only scopes.
 
 ## Plugin mode (agents-operator)
 

@@ -1,5 +1,6 @@
-"""The MCP server builds against a fake Azure DevOps client (no network), and
-disabled_tools hides a tool. Also the plugin manifest shape."""
+"""The MCP server builds against a fake Azure DevOps client (no network),
+disabled_tools hides a tool and read_only hides the writing ones. Also the
+plugin manifest shape."""
 from ado_plugin.config import Config
 from ado_plugin.plugin import manifest
 from ado_plugin.server import build
@@ -19,13 +20,38 @@ def _tool_names(mcp):
     return {t.name for t in tools}
 
 
+# Every tool, by what it does to Azure DevOps. A new tool belongs in one of the
+# two sets (and gets @read_tool or @write_tool in server.py): the tests below
+# compare the whole set, so they fail until it is sorted in.
+READ_TOOLS = {"ado_whoami", "project_list", "repo_list", "wi_my", "wi_query", "wi_get",
+              "wi_comments", "pr_list", "pr_get", "pr_threads", "pipeline_runs", "build_get",
+              "build_log"}
+WRITE_TOOLS = {"wi_create", "wi_update", "wi_comment", "pr_comment"}
+
+
 def test_server_builds_with_all_tools():
     mcp = build(Config(ado_org="X"), ado=FakeAdo())
-    names = _tool_names(mcp)
-    for expected in ("ado_whoami", "project_list", "repo_list", "wi_my", "wi_query", "wi_get",
-                     "wi_comments", "wi_create", "wi_update", "wi_comment", "pr_list", "pr_get",
-                     "pr_threads", "pr_comment", "pipeline_runs", "build_get", "build_log"):
-        assert expected in names, expected
+    assert _tool_names(mcp) == READ_TOOLS | WRITE_TOOLS
+
+
+def test_read_only_hides_every_writing_tool():
+    mcp = build(Config(ado_org="X", read_only=True), ado=FakeAdo())
+    assert _tool_names(mcp) == READ_TOOLS
+
+
+def test_read_only_and_disabled_tools_add_up():
+    mcp = build(Config(ado_org="X", read_only=True, disabled_tools=("build_log", "wi_update")),
+                ado=FakeAdo())
+    assert _tool_names(mcp) == READ_TOOLS - {"build_log"}
+
+
+def test_tools_announce_whether_they_only_read():
+    import asyncio
+    mcp = build(Config(ado_org="X"), ado=FakeAdo())
+    hints = {t.name: t.annotations.readOnlyHint
+             for t in asyncio.get_event_loop().run_until_complete(mcp.list_tools())}
+    assert {n for n, read_only in hints.items() if read_only} == READ_TOOLS
+    assert {n for n, read_only in hints.items() if read_only is False} == WRITE_TOOLS
 
 
 def test_disabled_tools_are_dropped():
