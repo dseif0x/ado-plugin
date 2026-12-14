@@ -18,6 +18,11 @@ WI_FIELDS = (
     "System.Tags",
 )
 
+# The link types of the parent/child hierarchy, as a work item's relations name
+# them: Hierarchy-Reverse points at the parent, Hierarchy-Forward at a child.
+REL_PARENT = "System.LinkTypes.Hierarchy-Reverse"
+REL_CHILD = "System.LinkTypes.Hierarchy-Forward"
+
 MY_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me "
            "ORDER BY [System.ChangedDate] DESC")
 # WIQL compares System.ChangedDate with DATE precision: a time-of-day literal is
@@ -60,6 +65,43 @@ def summary(wi: dict, org: str = "") -> dict:
         "url": wi.get("url") or "",
         "web_url": web_url,
     }
+
+
+def field_value(value):
+    """A field value as the tools return it: an identity (IdentityRef) is cut
+    down to id, displayName and uniqueName; anything else is unchanged."""
+    if isinstance(value, dict) and ("displayName" in value or "uniqueName" in value):
+        return {k: value[k] for k in ("id", "displayName", "uniqueName") if k in value}
+    return value
+
+
+def pick_fields(wi: dict, names) -> dict:
+    """The named fields of a work-item response, by reference name (matched
+    without regard to case). Azure DevOps leaves an empty field out of its
+    answer, so a field the item doesn't have is None."""
+    have = {k.lower(): v for k, v in (wi.get("fields", {}) or {}).items()}
+    return {n: field_value(have.get(n.lower())) for n in names}
+
+
+def _linked_id(url: str) -> int | None:
+    """The work-item id a relation's url ends with (.../workItems/123)."""
+    tail = (url or "").rstrip("/").rsplit("/", 1)[-1]
+    return int(tail) if tail.isdigit() else None
+
+
+def hierarchy(wi: dict) -> dict:
+    """Parent and children from the `relations` of a work-item response read
+    with $expand: {"parent": id or None, "children": [ids]}."""
+    parent, children = None, []
+    for rel in wi.get("relations") or []:
+        wid = _linked_id(rel.get("url"))
+        if wid is None:
+            continue
+        if rel.get("rel") == REL_PARENT:
+            parent = wid
+        elif rel.get("rel") == REL_CHILD:
+            children.append(wid)
+    return {"parent": parent, "children": children}
 
 
 def _event(wi: dict, org: str, type_: str, key: str) -> dict:

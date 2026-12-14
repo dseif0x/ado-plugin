@@ -124,8 +124,13 @@ class AdoClient:
             body["fields"] = list(fields)
         return self.post("/_apis/wit/workitemsbatch", body).get("value", [])
 
-    def work_item(self, id: int) -> dict:
-        return self.get(f"/_apis/wit/workitems/{id}", params={"$expand": "all"})
+    def work_item(self, id: int, as_of: str | None = None) -> dict:
+        """One work item with all fields and relations. `as_of` (an ISO-8601 UTC
+        date-time) reads it as it was at that time."""
+        params = {"$expand": "all"}
+        if as_of:
+            params["asOf"] = as_of
+        return self.get(f"/_apis/wit/workitems/{id}", params=params)
 
     def create_work_item(self, project: str, type: str, patch: list[dict]) -> dict:
         """Create a work item via a JSON-Patch document. `type` is the work-item

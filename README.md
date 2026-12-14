@@ -66,6 +66,14 @@ Pull requests: `pr_list`, `pr_get`, `pr_threads`, `pr_comment`.
 
 Pipelines / builds: `pipeline_runs`, `build_get`, `build_log`.
 
+`wi_get` returns a short summary by default. Its options add to it:
+
+| Option | Adds |
+| --- | --- |
+| `fields` | the named fields, by reference name (`System.Description`, `Custom.Release`, ...), under `fields`; a field the item doesn't have is `null`, a person is `{id, displayName, uniqueName}` |
+| `relations` | `parent` (an id or `null`) and `children` (ids) |
+| `as_of` | nothing: it reads the item as it was at that time (ISO-8601, UTC), e.g. a second before `Microsoft.VSTS.Common.StateChangeDate` to see the previous state |
+
 Hide any tool with `ADO_PLUGIN_DISABLED_TOOLS` (comma-separated).
 
 ## Plugin mode (agents-operator)

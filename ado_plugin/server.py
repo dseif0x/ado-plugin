@@ -102,9 +102,21 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
     @tool
-    def wi_get(id: int) -> dict:
-        """Read one work item by id, with its fields."""
-        return workitems.summary(ado.work_item(id), org)
+    def wi_get(id: int, fields: list[str] | None = None, relations: bool = False,
+               as_of: str = "") -> dict:
+        """Read one work item by id. Without options: a summary (title, type,
+        state, assignee, project, tags, last change). `fields` adds the named
+        fields under "fields", by reference name (e.g. System.Description,
+        Custom.Release); one the item doesn't have is null. `relations` adds
+        "parent" (an id or null) and "children" (ids). `as_of` reads the item as
+        it was at that time (ISO-8601, UTC, e.g. 2026-12-10T12:30:08Z)."""
+        wi = ado.work_item(id, as_of=as_of or None)
+        out = workitems.summary(wi, org)
+        if fields:
+            out["fields"] = workitems.pick_fields(wi, fields)
+        if relations:
+            out.update(workitems.hierarchy(wi))
+        return out
 
     @tool
     def wi_create(project: str, type: str, title: str, description: str = "",
