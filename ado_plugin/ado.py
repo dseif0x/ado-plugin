@@ -7,6 +7,7 @@ All paths hang off https://dev.azure.com/{org}; the project-scoped resources
 from __future__ import annotations
 
 import base64
+import functools
 import json as _json
 import logging
 import time
@@ -36,6 +37,30 @@ class AdoError(RuntimeError):
         self.ado_message = message
 
 
+class ReadOnlyError(AdoError):
+    """A call that would change something in Azure DevOps was refused because
+    the server is read-only (ADO_PLUGIN_READ_ONLY). Nothing was sent."""
+
+    def __init__(self, what: str):
+        RuntimeError.__init__(
+            self, f"ado-plugin is read-only (ADO_PLUGIN_READ_ONLY): {what} was not sent to Azure DevOps")
+        self.status = 0
+        self.ado_message = "read-only"
+
+
+def _writes(fn):
+    """Marks a client method that changes something in Azure DevOps. In
+    read-only mode it is refused here, whichever tool calls it: the second
+    line of defence behind the tools' own read/write mark."""
+    @functools.wraps(fn)
+    def wrapped(self, *args, **kwargs):
+        if self._cfg.read_only:
+            raise ReadOnlyError(fn.__name__)
+        return fn(self, *args, **kwargs)
+    wrapped.writes = True
+    return wrapped
+
+
 class AdoClient:
     def __init__(self, cfg: Config, timeout: float = 30):
         self._cfg = cfg
@@ -54,6 +79,10 @@ class AdoClient:
     def request(self, method: str, path: str, *, params: dict | None = None,
                 body: Any = None, api_version: str | None = API_VERSION,
                 content_type: str = "application/json") -> requests.Response:
+        # GET reads; POST reads too (WIQL, the batch API), so the writing POSTs
+        # carry @_writes. Any other verb changes something.
+        if self._cfg.read_only and method.upper() not in ("GET", "POST"):
+            raise ReadOnlyError(f"{method.upper()} {path}")
         url = self._url(path)
         params = dict(params or {})
         if api_version and "api-version" not in params:
@@ -155,15 +184,18 @@ class AdoClient:
             params["asOf"] = as_of
         return self.get(f"/_apis/wit/workitems/{id}", params=params)
 
+    @_writes
     def create_work_item(self, project: str, type: str, patch: list[dict]) -> dict:
         """Create a work item via a JSON-Patch document. `type` is the work-item
         type name, e.g. Bug or "User Story" (the URL carries a leading $)."""
         return self.post(f"/{project}/_apis/wit/workitems/${type}", patch,
                          content_type=JSON_PATCH)
 
+    @_writes
     def update_work_item(self, id: int, patch: list[dict]) -> dict:
         return self.patch(f"/_apis/wit/workitems/{id}", patch, content_type=JSON_PATCH)
 
+    @_writes
     def add_work_item_comment(self, project: str, id: int, text: str) -> dict:
         return self.post(f"/{project}/_apis/wit/workItems/{id}/comments", {"text": text},
                         api_version=COMMENTS_API_VERSION)
@@ -191,6 +223,7 @@ class AdoClient:
         return self.get(
             f"/{project}/_apis/git/repositories/{repo}/pullRequests/{id}/threads").get("value", [])
 
+    @_writes
     def create_pr_thread(self, project: str, repo: str, id: int, text: str) -> dict:
         body = {"comments": [{"parentCommentId": 0, "content": text, "commentType": "text"}],
                 "status": "active"}

@@ -1,6 +1,8 @@
 """The REST client against a fake HTTP session (no network): which URL and
 query parameters a call sends to Azure DevOps."""
-from ado_plugin.ado import AdoClient
+import inspect
+
+from ado_plugin.ado import AdoClient, AdoError, ReadOnlyError
 from ado_plugin.config import Config
 
 
@@ -30,10 +32,60 @@ class FakeSession:
         return FakeResponse(self.answers.pop(0) if self.answers else {})
 
 
-def client():
-    ado = AdoClient(Config(ado_org="myorg", ado_pat="pat"))
+def client(**cfg):
+    ado = AdoClient(Config(ado_org="myorg", ado_pat="pat", **cfg))
     ado._session = FakeSession()
     return ado, ado._session
+
+
+WRITES = {"create_work_item": ("Web", "Bug", []), "update_work_item": (7, []),
+          "add_work_item_comment": ("Web", 7, "hi"), "create_pr_thread": ("Web", "app", 42, "hi")}
+# POSTs that only read. A new client method that posts or patches belongs here
+# or gets @_writes: the test below fails until it is sorted in.
+READING_POSTS = {"wiql", "work_items"}
+
+
+def test_read_only_client_refuses_every_writing_call_and_sends_nothing():
+    ado, http = client(read_only=True)
+    for name, args in WRITES.items():
+        try:
+            getattr(ado, name)(*args)
+            assert False, f"expected {name} to be refused"
+        except ReadOnlyError as e:
+            assert isinstance(e, AdoError) and name in str(e) and "ADO_PLUGIN_READ_ONLY" in str(e)
+    for verb in ("PATCH", "PUT", "DELETE"):                 # also when called directly
+        try:
+            ado.request(verb, "/_apis/wit/workitems/7", body=[])
+            assert False, f"expected {verb} to be refused"
+        except ReadOnlyError:
+            pass
+    assert http.calls == []
+    http.answers += [{"workItems": []}, {"value": []}, {"id": 7}]
+    ado.wiql("q")                                           # reading goes on, POSTs included
+    ado.work_items([1])
+    ado.work_item(7)
+    assert [c["method"] for c in http.calls] == ["POST", "POST", "GET"]
+
+
+def test_client_writes_when_not_read_only():
+    ado, http = client()
+    for name, args in WRITES.items():
+        getattr(ado, name)(*args)
+    assert [c["method"] for c in http.calls] == ["POST", "PATCH", "POST", "POST"]
+
+
+def test_every_client_method_that_posts_is_sorted_as_reading_or_writing():
+    marked, posting = set(), set()
+    for name, fn in inspect.getmembers(AdoClient, inspect.isfunction):
+        if name in ("request", "get", "post", "patch") or name.startswith("_"):
+            continue
+        if getattr(fn, "writes", False):
+            marked.add(name)
+        source = inspect.getsource(inspect.unwrap(fn))
+        if "self.post(" in source or "self.patch(" in source:
+            posting.add(name)
+    assert marked == set(WRITES)
+    assert posting == marked | READING_POSTS
 
 
 def test_wiql_is_posted_to_the_organisation_or_to_a_project():

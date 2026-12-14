@@ -116,8 +116,11 @@ something in Azure DevOps (today `wi_create`, `wi_update`, `wi_comment`,
 writing where it is defined (`@read_tool` / `@write_tool` in `server.py`) and
 announces that mark as the MCP `readOnlyHint`; the mode goes by the mark, not by
 tool names, so a writing tool added later is covered. `ADO_PLUGIN_DISABLED_TOOLS`
-keeps working next to it. The plugin events are not affected. The mode only
-hides tools: for a hard limit, also give the PAT read-only scopes.
+keeps working next to it. The plugin events are not affected. Behind the hidden
+tools the REST client refuses every writing call as well (its writing methods
+are marked the same way, and it sends nothing but GET and POST), so a tool
+marked wrongly still can't write. For a limit outside this process, also give
+the PAT read-only scopes.
 
 ## Plugin mode (agents-operator)
 
