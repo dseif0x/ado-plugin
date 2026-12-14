@@ -1,6 +1,6 @@
 """Work items over the Azure DevOps REST API: WIQL to find them, the batch API
-to read fields, and the plugin event builders + watcher for items assigned to
-me (newly assigned, and later changed)."""
+to read fields, and the plugin event builders + watchers for items assigned to
+me (newly assigned, and later changed) and for comments that mention me."""
 from __future__ import annotations
 
 import datetime as dt
@@ -31,6 +31,18 @@ MY_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me "
 # is harmless, as the in-memory rev tracking and the hub's dedupe drop repeats.
 WATCH_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me "
               "AND [System.ChangedDate] >= '{since}' ORDER BY [System.ChangedDate] DESC")
+
+# Items with a comment that mentions me (@RecentMentions is the macro behind the
+# web UI's "Mentioned" pivot) that changed since {since}, a bare date like in
+# WATCH_WIQL. A hit only says the item has such a comment somewhere in the
+# recent past and changed since: which comment, and whether it is new, the
+# watcher reads from the comments.
+MENTIONS_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.Id] IN (@RecentMentions) "
+                 "AND [System.ChangedDate] >= '{since}'{projects} "
+                 "ORDER BY [System.ChangedDate] DESC")
+MENTION_FIELDS = WI_FIELDS + ("System.CommentCount",)
+MENTION_COMMENTS = 20     # how many of an item's newest comments a poll reads
+MENTION_TEXT = 8000       # how much of the comment goes into the event's text
 
 
 def _identity(value) -> str:
@@ -184,6 +196,33 @@ def work_item_updated_event(wi: dict, org: str = "") -> dict:
                   dedupe_key("ado:wi:", f"{wi.get('id')}:rev{_rev(wi)}"))
 
 
+def work_item_mentioned_event(wi: dict, comment: dict, org: str = "") -> dict:
+    """A workitem.mentioned event: someone mentioned me in a comment on a work
+    item. One event per comment."""
+    s = summary(wi, org)
+    c = comment_summary(comment)
+    lines = [
+        f"{c['author'] or 'Someone'} mentioned me in {s['type']} {s['id']}: {s['title']}",
+        f"State: {s['state']}",
+        f"Project: {s['project']}",
+        f"Commented: {c['created']}",
+    ]
+    if s["web_url"]:
+        lines.append(s["web_url"])
+    lines += ["", trim(c["text"], MENTION_TEXT)]
+    return {
+        "type": "workitem.mentioned",
+        "dedupe_key": dedupe_key("ado:wi:", f"{s['id']}:mention:{c['id']}"),
+        "subject": trim(f"Mentioned in {s['type']} {s['id']}: {s['title']}", 200),
+        "text": "\n".join(lines),
+        "data": {"id": s["id"], "title": s["title"], "type": s["type"], "state": s["state"],
+                 "project": s["project"], "comment_id": c["id"], "author": c["author"],
+                 "author_id": c["author_id"], "created": c["created"], "format": c["format"],
+                 "web_url": s["web_url"]},
+        "occurred_at": rfc3339(c["created"]),
+    }
+
+
 class WorkItemWatcher(_BaseWatcher):
     """Work items assigned to me (@Me) via WIQL. The first poll records the
     current assignment set as a baseline (emits nothing); later polls query by
@@ -237,4 +276,87 @@ class WorkItemWatcher(_BaseWatcher):
         for wi in items:
             self._known.add(wi.get("id"))
             self._revs[wi.get("id")] = _rev(wi)
+        self._cursor = now
+
+
+class MentionWatcher(_BaseWatcher):
+    """Comments on work items that mention me (not my own). A poll asks WIQL for
+    the items I'm mentioned in that changed lately and reads their fields in one
+    batch; only for an item that changed since its comments were last read does
+    it read the newest comments, and it emits a workitem.mentioned for each one
+    created since the cursor that mentions me. The first poll records the
+    current items as a baseline (emits nothing).
+
+    A mention added by editing an older comment is not reported: the comment's
+    creation time decides."""
+    name = "mention watcher"
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.poll_seconds = self._cfg.plugin_mentions_poll_seconds
+        self._marks: dict = {}         # id -> _mark(item) when its comments were last read
+        self._sent: set = set()        # ids of the comments already emitted
+        self._cursor = ""              # ISO instant; only comments created since it
+        self._baseline_done = False
+
+    @staticmethod
+    def _mark(wi: dict) -> tuple:
+        """What changes when an item gets a comment."""
+        f = wi.get("fields", {}) or {}
+        return (_rev(wi), f.get("System.ChangedDate"), f.get("System.CommentCount"))
+
+    def _candidates(self, since: str) -> list[dict]:
+        # WIQL wants a date (no time); start a day earlier for safety.
+        day = (dt.date.fromisoformat(since[:10]) - dt.timedelta(days=1)).isoformat()
+        projects = ""
+        if self._cfg.projects:
+            names = ", ".join("'" + p.replace("'", "''") + "'" for p in self._cfg.projects)
+            projects = f" AND [System.TeamProject] IN ({names})"
+        res = self._ado.wiql(MENTIONS_WIQL.format(since=day, projects=projects))
+        ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")][:200]
+        if not ids:
+            return []
+        return self._ado.work_items(ids, fields=MENTION_FIELDS)
+
+    def _new_mentions(self, wi: dict, me: str) -> list[dict]:
+        """The comments on one item, created since the cursor, that mention me."""
+        project = (wi.get("fields", {}) or {}).get("System.TeamProject") or ""
+        res = self._ado.work_item_comments(project, wi.get("id"), top=MENTION_COMMENTS)
+        out = []
+        for c in res.get("comments", []):
+            s = comment_summary(c)
+            if s["id"] in self._sent or rfc3339(s["created"]) < self._cursor:
+                continue
+            if s["author_id"] == me or not any(m["id"] == me for m in s["mentions"]):
+                continue
+            out.append(c)
+        return out
+
+    def poll(self) -> None:
+        now = now_iso()
+        items = self._candidates(self._cursor or now)
+        if not self._baseline_done:
+            self._marks = {wi.get("id"): self._mark(wi) for wi in items}
+            self._cursor = now
+            self._baseline_done = True
+            log.info("mention watcher: baseline (%d items)", len(self._marks))
+            return
+        me = (self._me_id() or "").lower()
+        if not me:
+            self._me = None            # ask again next time
+            raise RuntimeError("Azure DevOps named no account id to look for in mentions")
+        events, sent = [], []
+        for wi in items:
+            if self._marks.get(wi.get("id")) == self._mark(wi):
+                continue               # unchanged since its comments were read
+            for c in self._new_mentions(wi, me):
+                events.append(work_item_mentioned_event(wi, c, self._cfg.ado_org))
+                sent.append(comment_summary(c)["id"])
+        if events:
+            log.info("mention watcher: %d events", len(events))
+            if not self._emit(events):
+                return  # keep cursor/marks/sent: resent next poll
+        for wi in items:
+            self._marks[wi.get("id")] = self._mark(wi)
+        self._sent.update(sent)
         self._cursor = now

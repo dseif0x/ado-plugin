@@ -84,6 +84,17 @@ def test_bearer_required_to_serve_not_for_check():
         assert cfg.ado_pat == "pat" and cfg.bearer_token == ""
 
 
+def test_mentions_are_opt_in_and_have_their_own_interval():
+    base = dict(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg")
+    with env(**base, PLUGIN_EVENTS=None, PLUGIN_MENTIONS_POLL_SECONDS=None):
+        cfg = Config.from_env()
+    assert "mentions" not in cfg.plugin_events and cfg.plugin_mentions_poll_seconds == 60
+    with env(**base, PLUGIN_EVENTS="workitems, Mentions", PLUGIN_MENTIONS_POLL_SECONDS="300"):
+        cfg = Config.from_env()
+    assert cfg.plugin_events == ("workitems", "mentions")
+    assert cfg.plugin_mentions_poll_seconds == 300
+
+
 def test_plugin_toggle_and_poll_overrides():
     with env(ADO_PAT="pat", MCP_BEARER_TOKEN="b", ADO_ORG="myorg", AGENTS_OPERATOR_URL="http://hub",
              AGENTS_OPERATOR_PLUGIN_TOKEN="tok", PLUGIN_WORKITEMS_POLL_SECONDS="30"):

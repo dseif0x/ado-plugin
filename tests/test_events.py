@@ -3,7 +3,7 @@ from ado_plugin.pullrequests import (pr_review_requested_event, pr_updated_event
                                      summary as pr_summary)
 from ado_plugin.util import dedupe_key, now_iso, rfc3339, trim
 from ado_plugin.workitems import (summary as wi_summary, work_item_assigned_event,
-                                  work_item_updated_event)
+                                  work_item_mentioned_event, work_item_updated_event)
 
 ORG = "myorg"
 
@@ -53,6 +53,28 @@ def test_work_item_summary_and_events():
     # a different revision yields a different dedupe key
     wi8 = {**WI, "fields": {**WI["fields"], "System.Rev": 8}}
     assert work_item_updated_event(wi8, ORG)["dedupe_key"] == "ado:wi:1234:rev8"
+
+
+def test_work_item_mentioned_event():
+    comment = {"id": 9002, "format": "html", "createdDate": "2026-12-11T10:02:11.5+01:00",
+               "text": '<a href="#" data-vss-mention="version:2.0,me-guid">@Me</a> ' + "x" * 9000,
+               "createdBy": {"id": "ALEX-GUID", "displayName": "Alex Weber"},
+               "mentions": [{"artifactId": "me-guid", "artifactType": "Person"}]}
+    ev = work_item_mentioned_event(WI, comment, ORG)
+    assert ev["type"] == "workitem.mentioned"
+    assert ev["dedupe_key"] == "ado:wi:1234:mention:9002"       # stable per comment
+    assert ev["subject"] == "Mentioned in Bug 1234: Login page 500s"
+    lines = ev["text"].split("\n")
+    assert lines[0] == "Alex Weber mentioned me in Bug 1234: Login page 500s"
+    assert "https://dev.azure.com/myorg/Web/_workitems/edit/1234" in lines
+    assert lines[-1].startswith('<a href="#" data-vss-mention') and len(lines[-1]) == 8000
+    assert ev["data"] == {"id": 1234, "title": "Login page 500s", "type": "Bug", "state": "Active",
+                          "project": "Web", "comment_id": 9002, "author": "Alex Weber",
+                          "author_id": "alex-guid", "created": "2026-12-11T10:02:11.5+01:00",
+                          "format": "html",
+                          "web_url": "https://dev.azure.com/myorg/Web/_workitems/edit/1234"}
+    assert ev["occurred_at"] == "2026-12-11T09:02:11Z"          # the comment's time, RFC 3339
+    assert len(ev["text"].encode()) < 64 * 1024                 # the hub's limit for text
 
 
 PR = {

@@ -90,6 +90,13 @@ def test_manifest_name_title_and_events():
         assert "example" in e and e["example"]["type"] == e["type"]
 
 
+def test_manifest_lists_mentions_only_when_asked_for():
+    assert "workitem.mentioned" not in {e["type"] for e in manifest(Config())["events"]}
+    m = manifest(Config(plugin_events=("mentions",)))
+    assert [e["type"] for e in m["events"]] == ["workitem.mentioned"]
+    assert m["events"][0]["example"]["type"] == "workitem.mentioned"
+
+
 def test_manifest_subset_of_events_and_mcp_block():
     m = manifest(Config(plugin_events=("workitems",), plugin_mcp_url="http://ado/mcp",
                         bearer_token="tok"))

@@ -31,8 +31,11 @@ class Config:
     # URL and a plugin token are set; otherwise this is a plain MCP server.
     plugin_url: str = ""
     plugin_token: str = ""
+    # "mentions" (work-item comments that mention me) is opt-in: it is not in
+    # the default.
     plugin_events: tuple[str, ...] = ("workitems", "pullrequests", "pipelines")
     plugin_workitems_poll_seconds: int = 60
+    plugin_mentions_poll_seconds: int = 60
     plugin_pullrequests_poll_seconds: int = 60
     plugin_pipelines_poll_seconds: int = 120
     # The URL agent sessions reach this server's /mcp at (sent in the manifest).
@@ -87,6 +90,7 @@ class Config:
             plugin_token=os.environ.get("AGENTS_OPERATOR_PLUGIN_TOKEN", "").strip(),
             plugin_events=events,
             plugin_workitems_poll_seconds=int(os.environ.get("PLUGIN_WORKITEMS_POLL_SECONDS", "60")),
+            plugin_mentions_poll_seconds=int(os.environ.get("PLUGIN_MENTIONS_POLL_SECONDS", "60")),
             plugin_pullrequests_poll_seconds=int(os.environ.get("PLUGIN_PULLREQUESTS_POLL_SECONDS", "60")),
             plugin_pipelines_poll_seconds=int(os.environ.get("PLUGIN_PIPELINES_POLL_SECONDS", "120")),
             plugin_mcp_url=os.environ.get("PLUGIN_MCP_URL", "").strip(),

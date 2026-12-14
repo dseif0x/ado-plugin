@@ -52,8 +52,9 @@ Requests need `Authorization: Bearer <MCP_BEARER_TOKEN>`; `/healthz` is open.
 | `AGENTS_OPERATOR_URL` | — | the hub's base URL (plugin mode) |
 | `AGENTS_OPERATOR_PLUGIN_TOKEN` | — | the plugin token (plugin mode) |
 | `PLUGIN_MCP_URL` | — | the URL sessions reach `/mcp` at (announced in the manifest) |
-| `PLUGIN_EVENTS` | `workitems,pullrequests,pipelines` | which event families to watch |
+| `PLUGIN_EVENTS` | `workitems,pullrequests,pipelines` | which event families to watch; `mentions` is opt-in |
 | `PLUGIN_WORKITEMS_POLL_SECONDS` | `60` | work-item poll interval |
+| `PLUGIN_MENTIONS_POLL_SECONDS` | `60` | mention poll interval |
 | `PLUGIN_PULLREQUESTS_POLL_SECONDS` | `60` | pull-request poll interval |
 | `PLUGIN_PIPELINES_POLL_SECONDS` | `120` | pipeline poll interval |
 | `ADO_PLUGIN_NAME` / `ADO_PLUGIN_TITLE` | `azuredevops` / `Azure DevOps` | manifest name/title |
@@ -118,6 +119,7 @@ least once, made harmless by stable `dedupe_key`s.
 | --- | --- | --- |
 | `workitem.assigned` | a work item newly assigned to me | `ado:wi:assigned:<id>` |
 | `workitem.updated` | a work item assigned to me changed | `ado:wi:<id>:rev<System.Rev>` |
+| `workitem.mentioned` | someone else mentioned me in a new comment on a work item (`PLUGIN_EVENTS` with `mentions`) | `ado:wi:<id>:mention:<commentId>` |
 | `pullrequest.review_requested` | an active PR where I'm a reviewer, first seen | `ado:pr:<prId>:reviewer` |
 | `pullrequest.updated` | a PR I review/own got a new source commit | `ado:pr:<prId>:<lastMergeSourceCommit.commitId>` |
 | `build.failed` | a completed pipeline/build run failed | `ado:build:<buildId>` |
@@ -125,7 +127,16 @@ least once, made harmless by stable `dedupe_key`s.
 Work items are found with a WIQL query on `[System.AssignedTo] = @Me`; pull
 requests by listing active PRs with `searchCriteria.reviewerId` and
 `searchCriteria.creatorId` per project; failed builds with
-`statusFilter=completed&resultFilter=failed`. See the
+`statusFilter=completed&resultFilter=failed`.
+
+Mentions are found with a WIQL query on `[System.Id] IN (@RecentMentions)` and
+`[System.ChangedDate]` (in `ADO_PROJECTS`, if set). A hit only says that the item
+has a comment mentioning me somewhere in the recent past and changed lately, so
+for an item that changed since the last look the watcher reads its newest
+comments and emits one `workitem.mentioned` per comment that was created since,
+lists me in its `mentions` and isn't my own. While nothing changes that is two
+requests per poll. A mention added by editing an older comment is not reported.
+"Me" is the PAT's account, by the id `ado_whoami` shows. See the
 [plugin contract](https://github.com/dseif0x/agents-operator/blob/main/docs/PLUGINS.md).
 
 ## Deployment

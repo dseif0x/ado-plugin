@@ -1,7 +1,7 @@
 """agents-operator plugin mode: with AGENTS_OPERATOR_URL and
 AGENTS_OPERATOR_PLUGIN_TOKEN set, ado-plugin also pushes events to the hub - work
-items assigned to me, pull requests I review or own, and failed pipeline runs -
-next to the MCP server, which stays as it is. Each watcher runs in a daemon
+items assigned to me, comments that mention me (opt-in), pull requests I review
+or own, and failed pipeline runs - next to the MCP server, which stays as it is. Each watcher runs in a daemon
 thread and never takes the server down: a failure is logged and retried with a
 backoff.
 
@@ -24,7 +24,7 @@ log = logging.getLogger("ado-plugin.plugin")
 Emit = Callable[[list[dict[str, Any]]], bool]
 
 # Which PLUGIN_EVENTS token enables which event families.
-KNOWN_FAMILIES = ("workitems", "pullrequests", "pipelines")
+KNOWN_FAMILIES = ("workitems", "mentions", "pullrequests", "pipelines")
 
 
 # ---- Base watcher -------------------------------------------------------
@@ -99,6 +99,22 @@ def _workitem_examples() -> list[dict[str, Any]]:
     ]
 
 
+def _mention_examples() -> list[dict[str, Any]]:
+    return [
+        {"type": "workitem.mentioned", "title": "Mentioned in a work item",
+         "description": "Someone mentioned me in a comment on a work item",
+         "example": {"type": "workitem.mentioned", "dedupe_key": "ado:wi:1234:mention:9002",
+                     "subject": "Mentioned in Bug 1234: Login page 500s on submit",
+                     "text": "Alex Weber mentioned me in Bug 1234: Login page 500s on submit\n"
+                             "State: Active\nProject: Web\nCommented: 2026-12-11T09:02:11Z\n"
+                             "https://dev.azure.com/myorg/Web/_workitems/edit/1234\n\n"
+                             "@<...> can you take a look?",
+                     "data": {"id": 1234, "title": "Login page 500s on submit", "type": "Bug",
+                              "state": "Active", "project": "Web", "comment_id": 9002,
+                              "author": "Alex Weber", "format": "markdown"}}},
+    ]
+
+
 def _pullrequest_examples() -> list[dict[str, Any]]:
     return [
         {"type": "pullrequest.review_requested", "title": "Review requested",
@@ -140,6 +156,8 @@ def manifest(cfg: Config) -> dict[str, Any]:
     events: list[dict[str, Any]] = []
     if "workitems" in cfg.plugin_events:
         events.extend(_workitem_examples())
+    if "mentions" in cfg.plugin_events:
+        events.extend(_mention_examples())
     if "pullrequests" in cfg.plugin_events:
         events.extend(_pullrequest_examples())
     if "pipelines" in cfg.plugin_events:
@@ -162,7 +180,7 @@ def manifest(cfg: Config) -> dict[str, Any]:
 def start(cfg: Config, ado: AdoClient | None = None) -> PluginClient:
     from .pipelines import BuildWatcher
     from .pullrequests import PullRequestWatcher
-    from .workitems import WorkItemWatcher
+    from .workitems import MentionWatcher, WorkItemWatcher
 
     unknown = set(cfg.plugin_events) - set(KNOWN_FAMILIES)
     if unknown:
@@ -176,6 +194,8 @@ def start(cfg: Config, ado: AdoClient | None = None) -> PluginClient:
     watchers: list[_BaseWatcher] = []
     if "workitems" in cfg.plugin_events:
         watchers.append(WorkItemWatcher(cfg, ado, client.emit))
+    if "mentions" in cfg.plugin_events:
+        watchers.append(MentionWatcher(cfg, ado, client.emit))
     if "pullrequests" in cfg.plugin_events:
         watchers.append(PullRequestWatcher(cfg, ado, client.emit))
     if "pipelines" in cfg.plugin_events:
