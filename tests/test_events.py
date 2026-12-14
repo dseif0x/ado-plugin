@@ -73,7 +73,7 @@ def test_work_item_mentioned_event():
     assert ev["data"] == {"id": 1234, "title": "Login page 500s", "type": "Bug", "state": "Active",
                           "project": "Web", "comment_id": 9002, "author": "Alex Weber",
                           "author_id": "alex-guid", "created": "2026-12-11T10:02:11.5+01:00",
-                          "format": "html",
+                          "format": "html", "edited": False,
                           "web_url": "https://dev.azure.com/myorg/Web/_workitems/edit/1234"}
     assert ev["occurred_at"] == "2026-12-11T09:02:11Z"          # the comment's time, RFC 3339
     assert len(ev["text"].encode()) < 64 * 1024                 # the hub's limit for text

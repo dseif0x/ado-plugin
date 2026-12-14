@@ -151,7 +151,10 @@ has a comment mentioning me somewhere in the recent past and changed lately, so
 for an item that changed since the last look the watcher reads its newest
 comments and emits one `workitem.mentioned` per comment that was created since,
 lists me in its `mentions` and isn't my own. While nothing changes that is two
-requests per poll. A mention added by editing an older comment is not reported.
+requests per poll. An older comment that was edited since counts as well when
+the edit added the mention (the watcher compares with the comment's last version
+from before; `data.edited` says so). It reads further pages of comments while a
+page is all new, up to 100 comments per item and poll.
 "Me" is the PAT's account, by the id `ado_whoami` shows. See the
 [plugin contract](https://github.com/dseif0x/agents-operator/blob/main/docs/PLUGINS.md).
 

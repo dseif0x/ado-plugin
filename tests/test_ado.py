@@ -152,6 +152,16 @@ def test_work_item_comments_asks_for_the_newest_first():
                                        "api-version": "7.1-preview.4"}
 
 
+def test_work_item_comment_versions_takes_a_list_or_a_wrapped_one():
+    ado, http = client()
+    http.answers += [[{"version": 1}, {"version": 2}], {"count": 1, "value": [{"version": 1}]}]
+    assert [v["version"] for v in ado.work_item_comment_versions("Web", 7, 9001)] == [1, 2]
+    assert ado.work_item_comment_versions("Web", 7, 9001) == [{"version": 1}]
+    assert http.calls[0]["url"] == ("https://dev.azure.com/myorg/Web/_apis/wit/workItems/7/"
+                                    "comments/9001/versions")
+    assert http.calls[0]["params"] == {"api-version": "7.1-preview.1"}
+
+
 def test_work_item_reads_everything_and_as_of_is_optional():
     ado, http = client()
     http.answers += [{"id": 7}, {"id": 7}]

@@ -1,5 +1,6 @@
 """Watcher behaviour against a fake Azure DevOps client: baseline poll emits
 nothing, later polls emit, and a failed emit keeps the cursor for a resend."""
+from ado_plugin.ado import AdoError
 from ado_plugin.config import Config, QueryWatch
 from ado_plugin.pipelines import BuildWatcher
 from ado_plugin.pullrequests import PullRequestWatcher
@@ -21,6 +22,9 @@ class FakeAdo:
         self.comments = {}       # work item id -> its comments, newest first
         self.comment_reads = []  # (project, id, top) per work_item_comments call
         self.me_id = "me-guid"
+        self.versions = {}       # comment id -> its versions
+        self.version_reads = []  # (project, id, comment id) per versions call
+        self.versions_fail = False
 
     def me(self):
         return {"id": self.me_id, "providerDisplayName": "Me",
@@ -37,10 +41,22 @@ class FakeAdo:
             return answer
         return {"workItems": [{"id": i} for i in answer]}
 
-    def work_item_comments(self, project, id, top=10):
-        self.comment_reads.append((project, id, top))
+    def work_item_comments(self, project, id, top=10, continuation_token=None):
+        read = (project, id, top)
+        self.comment_reads.append(read if continuation_token is None else read + (continuation_token,))
         found = self.comments.get(id, [])
+        if found and isinstance(found[0], list):      # pages: the token is the next one's index
+            page = int(continuation_token or 0)
+            more = str(page + 1) if page + 1 < len(found) else None
+            return {"totalCount": sum(map(len, found)), "comments": found[page],
+                    "continuationToken": more}
         return {"totalCount": len(found), "count": len(found), "comments": found}
+
+    def work_item_comment_versions(self, project, id, comment_id):
+        self.version_reads.append((project, id, comment_id))
+        if self.versions_fail:
+            raise AdoError(500, "boom")
+        return self.versions.get(comment_id, [])
 
     def work_items(self, ids, fields=None):
         self.batch_reads.append(list(ids))
@@ -125,11 +141,13 @@ def test_work_item_watcher_keeps_cursor_when_emit_fails():
     assert w._cursor == cursor0   # cursor unchanged on a failed emit
 
 
-def _comment(cid, created, author="alex-guid", mentions=("ME-GUID",), text="@<ME-GUID> please look"):
+def _comment(cid, created, author="alex-guid", mentions=("ME-GUID",), text="@<ME-GUID> please look",
+             modified=None, version=1):
     """A comment as the comments API lists it. A Markdown comment writes the
     mentioned person's id in upper case."""
     return {"id": cid, "text": text, "format": "markdown", "createdDate": created,
-            "modifiedDate": created, "createdBy": {"id": author, "displayName": "Alex Weber"},
+            "version": version,
+            "modifiedDate": modified or created, "createdBy": {"id": author, "displayName": "Alex Weber"},
             "mentions": [{"artifactId": m, "artifactType": "Person", "commentId": cid}
                          for m in mentions]}
 
@@ -229,6 +247,78 @@ def test_mention_watcher_compares_ids_without_regard_to_case():
     ado.wiql_queue.append([1])
     w.poll()
     assert [e["dedupe_key"] for e in got[0]] == ["ado:wi:1:mention:902"]
+
+
+def _version(n, modified, text):
+    return {"version": n, "modifiedDate": modified, "text": text}
+
+
+def test_mention_watcher_reports_a_mention_added_by_editing_an_older_comment():
+    ado = FakeAdo()
+    w, got = _mention_watcher(ado)
+    ado.wi = {1: _wi(1, 2)}
+    ado.wiql_queue.append([1])
+    ado.comments[1] = [
+        _comment(804, BEFORE, modified=AFTER, version=3),     # got the mention in an earlier edit
+        _comment(803, BEFORE, modified=AFTER, version=3),     # the edit added the mention
+        _comment(802, BEFORE, modified=AFTER, version=2),     # mentioned me before the edit too
+        _comment(801, BEFORE),                                # old and untouched
+        _comment(800, BEFORE, modified=AFTER, version=2, mentions=("sam-guid",)),
+    ]
+    ado.versions = {
+        803: [_version(3, AFTER, "@<ME-GUID> please look"), _version(1, BEFORE, "please look"),
+              _version(2, BEFORE, "please look, someone")],
+        802: [_version(1, BEFORE, "@<ME-GUID> plaese look"), _version(2, AFTER, "@<ME-GUID> please look")],
+        # the last version from before the cursor decides, not the first
+        804: [_version(1, BEFORE, "please look"), _version(2, BEFORE, "@<ME-GUID> plaese look"),
+              _version(3, AFTER, "@<ME-GUID> please look")],
+    }
+    w.poll()
+    # only edited comments that name me are looked up
+    assert ado.version_reads == [("Web", 1, 804), ("Web", 1, 803), ("Web", 1, 802)]
+    assert [e["dedupe_key"] for e in got[0]] == ["ado:wi:1:mention:803"]
+    ev = got[0][0]
+    assert ev["data"]["edited"] is True and "Edited: " + AFTER in ev["text"]
+    assert ev["occurred_at"] == "2026-12-11T09:05:00Z"               # when it was edited
+
+
+def test_mention_watcher_does_not_report_an_edit_it_cannot_check():
+    ado = FakeAdo()
+    w, got = _mention_watcher(ado)
+    ado.wi = {1: _wi(1, 2)}
+    ado.wiql_queue.append([1])
+    ado.comments[1] = [_comment(902, AFTER), _comment(803, BEFORE, modified=AFTER, version=2)]
+    ado.versions_fail = True
+    w.poll()                                                          # the new comment still goes out
+    assert [e["dedupe_key"] for e in got[0]] == ["ado:wi:1:mention:902"]
+    assert got[0][0]["data"]["edited"] is False
+    # no version from before the cursor (or none at all): not reported either
+    ado.versions_fail = False
+    ado.versions = {803: [_version(2, AFTER, "please look")]}
+    w._cursor = CURSOR
+    ado.wi = {1: _wi(1, 3)}
+    ado.wiql_queue.append([1])
+    w.poll()
+    assert len(got) == 1
+
+
+def test_mention_watcher_reads_older_pages_while_a_page_is_all_new():
+    ado = FakeAdo()
+    w, got = _mention_watcher(ado)
+    ado.wi = {1: _wi(1, 2), 2: _wi(2, 2)}
+    ado.wiql_queue.append([1, 2])
+    quiet = [_comment(600 + i, AFTER, mentions=()) for i in range(20)]
+    # item 1: two pages of new comments, the mention on the second; a third page is not read,
+    # as the second already reaches back before the cursor
+    ado.comments[1] = [quiet, [_comment(550, AFTER), _comment(549, BEFORE, mentions=())],
+                       [_comment(500, BEFORE)]]
+    # item 2: nothing but new comments: reading stops after five pages
+    ado.comments[2] = [quiet] * 8
+    w.poll()
+    assert ado.comment_reads == [("Web", 1, 20), ("Web", 1, 20, "1"),
+                                 ("Web", 2, 20), ("Web", 2, 20, "1"), ("Web", 2, 20, "2"),
+                                 ("Web", 2, 20, "3"), ("Web", 2, 20, "4")]
+    assert [e["dedupe_key"] for e in got[0]] == ["ado:wi:1:mention:550"]
 
 
 def test_mention_watcher_needs_to_know_who_i_am():

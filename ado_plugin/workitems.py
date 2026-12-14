@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 
+from .ado import AdoError
 from .plugin import _BaseWatcher
 from .util import dedupe_key, now_iso, rfc3339, trim
 
@@ -56,7 +57,8 @@ MENTIONS_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.Id] IN (@Recen
                  "AND [System.ChangedDate] >= '{since}'{projects} "
                  "ORDER BY [System.ChangedDate] DESC")
 MENTION_FIELDS = WI_FIELDS + ("System.CommentCount",)
-MENTION_COMMENTS = 20     # how many of an item's newest comments a poll reads
+MENTION_COMMENTS = 20     # the size of a page of an item's comments
+MENTION_PAGES = 5         # how many pages of them a poll reads at most
 MENTION_TEXT = 8000       # how much of the comment goes into the event's text
 
 
@@ -218,9 +220,11 @@ def work_item_updated_event(wi: dict, org: str = "") -> dict:
                   dedupe_key("ado:wi:", f"{wi.get('id')}:rev{_rev(wi)}"))
 
 
-def work_item_mentioned_event(wi: dict, comment: dict, org: str = "") -> dict:
+def work_item_mentioned_event(wi: dict, comment: dict, org: str = "",
+                              edited: bool = False) -> dict:
     """A workitem.mentioned event: someone mentioned me in a comment on a work
-    item. One event per comment."""
+    item. One event per comment. `edited`: the mention was added by editing an
+    older comment; the event then happened when it was edited."""
     s = summary(wi, org)
     c = comment_summary(comment)
     lines = [
@@ -229,6 +233,8 @@ def work_item_mentioned_event(wi: dict, comment: dict, org: str = "") -> dict:
         f"Project: {s['project']}",
         f"Commented: {c['created']}",
     ]
+    if edited:
+        lines.append(f"Edited: {c['modified']}")
     if s["web_url"]:
         lines.append(s["web_url"])
     lines += ["", trim(c["text"], MENTION_TEXT)]
@@ -240,8 +246,8 @@ def work_item_mentioned_event(wi: dict, comment: dict, org: str = "") -> dict:
         "data": {"id": s["id"], "title": s["title"], "type": s["type"], "state": s["state"],
                  "project": s["project"], "comment_id": c["id"], "author": c["author"],
                  "author_id": c["author_id"], "created": c["created"], "format": c["format"],
-                 "web_url": s["web_url"]},
-        "occurred_at": rfc3339(c["created"]),
+                 "edited": edited, "web_url": s["web_url"]},
+        "occurred_at": rfc3339(c["modified"] if edited else c["created"]),
     }
 
 
@@ -307,11 +313,10 @@ class MentionWatcher(_BaseWatcher):
     the items I'm mentioned in that changed lately and reads their fields in one
     batch; only for an item that changed since its comments were last read does
     it read the newest comments, and it emits a workitem.mentioned for each one
-    created since the cursor that mentions me. The first poll records the
-    current items as a baseline (emits nothing).
-
-    A mention added by editing an older comment is not reported: the comment's
-    creation time decides."""
+    created since the cursor that mentions me. A comment that is older but was
+    edited since the cursor counts too, if the edit added the mention: its last
+    version from before the cursor didn't name me. The first poll records the
+    current items as a baseline (emits nothing)."""
     name = "mention watcher"
 
     def __init__(self, *args, **kw):
@@ -338,19 +343,50 @@ class MentionWatcher(_BaseWatcher):
             return []
         return self._ado.work_items(ids, fields=MENTION_FIELDS)
 
-    def _new_mentions(self, wi: dict, me: str) -> list[dict]:
-        """The comments on one item, created since the cursor, that mention me."""
+    def _new_mentions(self, wi: dict, me: str) -> list[tuple[dict, bool]]:
+        """The comments on one item that newly mention me: (comment, edited).
+        Reads the newest page, and older ones while a page still reaches back
+        to the cursor (comments come newest first)."""
         project = (wi.get("fields", {}) or {}).get("System.TeamProject") or ""
-        res = self._ado.work_item_comments(project, wi.get("id"), top=MENTION_COMMENTS)
-        out = []
-        for c in res.get("comments", []):
-            s = comment_summary(c)
-            if s["id"] in self._sent or rfc3339(s["created"]) < self._cursor:
-                continue
-            if s["author_id"] == me or not any(m["id"] == me for m in s["mentions"]):
-                continue
-            out.append(c)
+        out, token = [], None
+        for _ in range(MENTION_PAGES):
+            res = self._ado.work_item_comments(project, wi.get("id"), top=MENTION_COMMENTS,
+                                               continuation_token=token)
+            comments = res.get("comments", [])
+            for c in comments:
+                s = comment_summary(c)
+                if s["id"] in self._sent or s["author_id"] == me:
+                    continue
+                if not any(m["id"] == me for m in s["mentions"]):
+                    continue
+                if rfc3339(s["created"]) >= self._cursor:
+                    out.append((c, False))
+                elif (rfc3339(s["modified"]) >= self._cursor
+                      and self._mention_added_by_edit(project, wi.get("id"), s["id"], me)):
+                    out.append((c, True))
+            token = res.get("continuationToken")
+            if not token or not comments:
+                break
+            if rfc3339(comment_summary(comments[-1])["created"]) < self._cursor:
+                break
         return out
+
+    def _mention_added_by_edit(self, project: str, wid, comment_id, me: str) -> bool:
+        """Whether a comment from before the cursor, edited since, got its
+        mention of me by that edit: its last version from before the cursor
+        doesn't contain my id (a mention is written with it in both formats).
+        When in doubt it is not reported: an old mention is not news."""
+        try:
+            versions = self._ado.work_item_comment_versions(project, wid, comment_id)
+        except AdoError as e:
+            log.warning("mention watcher: versions of comment %s on %s: %s", comment_id, wid, e)
+            return False
+        before = [v for v in versions
+                  if rfc3339(v.get("modifiedDate") or v.get("createdDate") or "") < self._cursor]
+        if not before:
+            return False
+        last = max(before, key=lambda v: v.get("version") or 0)
+        return me not in (last.get("text") or "").lower()
 
     def poll(self) -> None:
         now = now_iso()
@@ -369,8 +405,8 @@ class MentionWatcher(_BaseWatcher):
         for wi in items:
             if self._marks.get(wi.get("id")) == self._mark(wi):
                 continue               # unchanged since its comments were read
-            for c in self._new_mentions(wi, me):
-                events.append(work_item_mentioned_event(wi, c, self._cfg.ado_org))
+            for c, edited in self._new_mentions(wi, me):
+                events.append(work_item_mentioned_event(wi, c, self._cfg.ado_org, edited))
                 sent.append(comment_summary(c)["id"])
         if events:
             log.info("mention watcher: %d events", len(events))

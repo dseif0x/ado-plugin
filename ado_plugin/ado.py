@@ -25,6 +25,7 @@ JSON_PATCH = "application/json-patch+json"
 BATCH_IDS = 200       # the work-item batch API's limit of ids per request
 # The work-item comments API is still a preview surface in 7.1.
 COMMENTS_API_VERSION = "7.1-preview.4"
+COMMENT_VERSIONS_API_VERSION = "7.1-preview.1"
 
 
 class AdoError(RuntimeError):
@@ -211,6 +212,12 @@ class AdoClient:
             params["continuationToken"] = continuation_token
         return self.get(f"/{project}/_apis/wit/workItems/{id}/comments", params=params,
                         api_version=COMMENTS_API_VERSION)
+
+    def work_item_comment_versions(self, project: str, id: int, comment_id: int) -> list[dict]:
+        """Every version of one comment: [{version, text, modifiedDate, ...}]."""
+        data = self.get(f"/{project}/_apis/wit/workItems/{id}/comments/{comment_id}/versions",
+                        api_version=COMMENT_VERSIONS_API_VERSION)
+        return data.get("value", []) if isinstance(data, dict) else list(data or [])
 
     # ---- pull requests -------------------------------------------------
     def pull_requests(self, project: str, params: dict) -> list[dict]:
