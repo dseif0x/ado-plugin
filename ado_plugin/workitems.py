@@ -31,8 +31,21 @@ MY_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me "
 # rejected ("You cannot supply a time with the date"). So {since} is a bare date
 # (YYYY-MM-DD). The watcher queries from a day before its cursor — a wider window
 # is harmless, as the in-memory rev tracking and the hub's dedupe drop repeats.
+# {projects} is project_clause(): empty, or a limit to the watched projects.
 WATCH_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me "
-              "AND [System.ChangedDate] >= '{since}' ORDER BY [System.ChangedDate] DESC")
+              "AND [System.ChangedDate] >= '{since}'{projects} "
+              "ORDER BY [System.ChangedDate] DESC")
+BASELINE_WIQL = ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me"
+                 "{projects} ORDER BY [System.ChangedDate] DESC")
+
+
+def project_clause(projects) -> str:
+    """A WIQL condition limiting a query to these projects (ADO_PROJECTS), to
+    append to a WHERE clause; empty for no limit."""
+    if not projects:
+        return ""
+    names = ", ".join("'" + p.replace("'", "''") + "'" for p in projects)
+    return f" AND [System.TeamProject] IN ({names})"
 
 # Items with a comment that mentions me (@RecentMentions is the macro behind the
 # web UI's "Mentioned" pivot) that changed since {since}, a bare date like in
@@ -233,7 +246,8 @@ def work_item_mentioned_event(wi: dict, comment: dict, org: str = "") -> dict:
 
 
 class WorkItemWatcher(_BaseWatcher):
-    """Work items assigned to me (@Me) via WIQL. The first poll records the
+    """Work items assigned to me (@Me) via WIQL, in the watched projects
+    (ADO_PROJECTS) if any are set. The first poll records the
     current assignment set as a baseline (emits nothing); later polls query by
     [System.ChangedDate] and emit a workitem.assigned for an id seen for the
     first time, or a workitem.updated when a known id's revision changed."""
@@ -251,9 +265,9 @@ class WorkItemWatcher(_BaseWatcher):
         if since:
             # WIQL wants a date (no time); start a day earlier for safety.
             day = (dt.date.fromisoformat(since[:10]) - dt.timedelta(days=1)).isoformat()
-            query = WATCH_WIQL.format(since=day)
+            query = WATCH_WIQL.format(since=day, projects=project_clause(self._cfg.projects))
         else:
-            query = MY_WIQL
+            query = BASELINE_WIQL.format(projects=project_clause(self._cfg.projects))
         res = self._ado.wiql(query)
         ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")]
         if not ids:
@@ -317,11 +331,8 @@ class MentionWatcher(_BaseWatcher):
     def _candidates(self, since: str) -> list[dict]:
         # WIQL wants a date (no time); start a day earlier for safety.
         day = (dt.date.fromisoformat(since[:10]) - dt.timedelta(days=1)).isoformat()
-        projects = ""
-        if self._cfg.projects:
-            names = ", ".join("'" + p.replace("'", "''") + "'" for p in self._cfg.projects)
-            projects = f" AND [System.TeamProject] IN ({names})"
-        res = self._ado.wiql(MENTIONS_WIQL.format(since=day, projects=projects))
+        res = self._ado.wiql(MENTIONS_WIQL.format(
+            since=day, projects=project_clause(self._cfg.projects)))
         ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")][:200]
         if not ids:
             return []

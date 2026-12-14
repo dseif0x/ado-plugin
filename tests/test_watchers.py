@@ -88,6 +88,27 @@ def test_work_item_watcher_baseline_then_assigned_and_updated():
     assert 2 in w._known and w._revs[1] == 2
 
 
+def test_work_item_watcher_looks_only_at_the_configured_projects():
+    ado = FakeAdo()
+    emit, _ = collector()
+    w = WorkItemWatcher(Config(ado_org="myorg", projects=("Web", "Bob's")), ado, emit)
+    ado.wiql_queue += [[], []]
+    w.poll()                            # baseline
+    w.poll()                            # changed since
+    clause = " AND [System.TeamProject] IN ('Web', 'Bob''s') ORDER BY"
+    assert clause in ado.queries[0] and "ChangedDate] >=" not in ado.queries[0]
+    assert clause in ado.queries[1] and "ChangedDate] >=" in ado.queries[1]
+    # without ADO_PROJECTS: every project, as before
+    ado2 = FakeAdo()
+    w2 = WorkItemWatcher(Config(ado_org="myorg"), ado2, emit)
+    ado2.wiql_queue += [[], []]
+    w2.poll()
+    w2.poll()
+    assert all("System.TeamProject" not in q for q in ado2.queries)
+    assert ado2.queries[0] == ("SELECT [System.Id] FROM workitems WHERE [System.AssignedTo] = @Me "
+                               "ORDER BY [System.ChangedDate] DESC")
+
+
 def test_work_item_watcher_keeps_cursor_when_emit_fails():
     ado = FakeAdo()
     emit, got = collector(ok=False)

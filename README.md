@@ -139,7 +139,8 @@ least once, made harmless by stable `dedupe_key`s.
 | `pullrequest.updated` | a PR I review/own got a new source commit | `ado:pr:<prId>:<lastMergeSourceCommit.commitId>` |
 | `build.failed` | a completed pipeline/build run failed | `ado:build:<buildId>` |
 
-Work items are found with a WIQL query on `[System.AssignedTo] = @Me`; pull
+Work items are found with a WIQL query on `[System.AssignedTo] = @Me` (in
+`ADO_PROJECTS`, if set); pull
 requests by listing active PRs with `searchCriteria.reviewerId` and
 `searchCriteria.creatorId` per project; failed builds with
 `statusFilter=completed&resultFilter=failed`.
