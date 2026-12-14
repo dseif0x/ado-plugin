@@ -104,6 +104,27 @@ def hierarchy(wi: dict) -> dict:
     return {"parent": parent, "children": children}
 
 
+def is_link_query(res: dict) -> bool:
+    """Whether a WIQL answer is that of a link query (FROM WorkItemLinks)."""
+    return res.get("queryResultType") == "workItemLink" or "workItemRelations" in res
+
+
+def link_rows(res: dict) -> list[dict]:
+    """The rows of a link query's answer: {"source", "target", "rel"}, ids and
+    the link type's reference name. Azure DevOps also lists every item on the
+    source side by itself, as a row without source and rel: those are kept
+    (source and rel None), as with MODE (MayContain) they are the only trace of
+    an item without links."""
+    rows = []
+    for r in res.get("workItemRelations") or []:
+        target = (r.get("target") or {}).get("id")
+        if target is None:
+            continue
+        rows.append({"source": (r.get("source") or {}).get("id"), "target": target,
+                     "rel": r.get("rel")})
+    return rows
+
+
 def comment_summary(c: dict) -> dict:
     """A clean summary of one work-item comment. `mentions` lists who or what
     the comment mentions, as Azure DevOps parsed it, so nobody has to take the

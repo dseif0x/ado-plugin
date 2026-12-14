@@ -74,6 +74,15 @@ Pipelines / builds: `pipeline_runs`, `build_get`, `build_log`.
 | `relations` | `parent` (an id or `null`) and `children` (ids) |
 | `as_of` | nothing: it reads the item as it was at that time (ISO-8601, UTC), e.g. a second before `Microsoft.VSTS.Common.StateChangeDate` to see the previous state |
 
+`wi_query` runs raw WIQL and returns up to 200 results:
+
+| Query | Result |
+| --- | --- |
+| `FROM WorkItems` | a summary per item |
+| `FROM WorkItems`, with `fields` | `{id, fields}` per item: only the named fields, by reference name |
+| `FROM WorkItemLinks` | a row per link: `{source, target, rel}` (ids and the link type, e.g. `System.LinkTypes.Hierarchy-Forward`). A row without `source` is a source-side item by itself |
+| `FROM WorkItemLinks`, with `fields` | the same rows, each with the `fields` of its target |
+
 `wi_comments` returns an item's comments newest first (`top`, default 10) with
 id, author and `author_id`, created/modified, `format` (`markdown` or `html`),
 the text as stored and `mentions`. To find who a comment mentions, read

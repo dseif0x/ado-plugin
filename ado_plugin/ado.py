@@ -110,7 +110,8 @@ class AdoClient:
     # ---- work items ----------------------------------------------------
     def wiql(self, query: str, project: str | None = None) -> dict:
         """Run a WIQL query. Org-level by default; pass a project to scope it.
-        Returns {workItems: [{id, url}], ...}."""
+        Returns {workItems: [{id, url}], ...}; a link query (FROM WorkItemLinks)
+        returns {workItemRelations: [{rel, source: {id}, target: {id}}], ...}."""
         path = f"/{project}/_apis/wit/wiql" if project else "/_apis/wit/wiql"
         return self.post(path, {"query": query})
 

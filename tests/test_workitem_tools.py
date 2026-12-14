@@ -5,7 +5,8 @@ import json
 
 from ado_plugin.config import Config
 from ado_plugin.server import build
-from ado_plugin.workitems import comment_summary, field_value, hierarchy, pick_fields
+from ado_plugin.workitems import (comment_summary, field_value, hierarchy, link_rows,
+                                  pick_fields)
 
 ORG = "myorg"
 API = "https://dev.azure.com/myorg/_apis/wit/workItems"
@@ -69,11 +70,45 @@ COMMENTS = {
 }
 
 
+# A WIQL answer of a query over work items: ids only.
+FLAT = {"queryType": "flat", "queryResultType": "workItem", "asOf": "2026-12-11T09:00:00Z",
+        "columns": [{"referenceName": "System.Id", "name": "ID"}],
+        "workItems": [{"id": 1234, "url": f"{API}/1234"}, {"id": 1300, "url": f"{API}/1300"}]}
+
+# A WIQL answer of a link query (FROM WorkItemLinks ... MODE (MustContain)):
+# each source-side item by itself (no source, no rel), then its links.
+LINKS = {"queryType": "oneHop", "queryResultType": "workItemLink", "asOf": "2026-12-11T09:00:00Z",
+         "columns": [{"referenceName": "System.Id", "name": "ID"}],
+         "workItemRelations": [
+             {"rel": None, "source": None, "target": {"id": 1234, "url": f"{API}/1234"}},
+             {"rel": "System.LinkTypes.Hierarchy-Forward",
+              "source": {"id": 1234, "url": f"{API}/1234"}, "target": {"id": 1241, "url": f"{API}/1241"}},
+             {"rel": "System.LinkTypes.Hierarchy-Forward",
+              "source": {"id": 1234, "url": f"{API}/1234"}, "target": {"id": 1242, "url": f"{API}/1242"}},
+         ]}
+
+
+def batch_item(wid, **fields):
+    """A work item as the batch API returns it for a list of fields: only the
+    fields that have a value."""
+    return {"id": wid, "rev": 3, "fields": fields, "url": f"{API}/{wid}"}
+
+
 class FakeAdo:
     def __init__(self):
         self.calls = []          # (method name, arguments) in call order
         self.item = FEATURE
         self.comments = COMMENTS
+        self.wiql_answer = FLAT
+        self.items = {}          # id -> work item of the batch API
+
+    def wiql(self, query, project=None):
+        self.calls.append(("wiql", query))
+        return self.wiql_answer
+
+    def work_items(self, ids, fields=None):
+        self.calls.append(("work_items", list(ids), list(fields or [])))
+        return [self.items[i] for i in reversed(list(ids)) if i in self.items]
 
     def work_item_comments(self, project, id, top=10):
         self.calls.append(("work_item_comments", project, id, top))
@@ -220,3 +255,114 @@ def test_comment_summary_on_a_sparse_comment():
     assert comment_summary({"commentId": 9, "text": "ok", "createdBy": {"displayName": "Sam Roth"}}) \
         == {"id": 9, "author": "Sam Roth", "author_id": "", "created": "", "modified": "",
             "format": "", "text": "ok", "mentions": []}
+
+
+def summary_fields(wid, title):
+    return {"System.Id": wid, "System.Title": title, "System.WorkItemType": "Feature",
+            "System.State": "Defined", "System.AssignedTo": ALEX,
+            "System.ChangedDate": "2026-12-11T08:00:00Z", "System.Rev": 3,
+            "System.TeamProject": "Web", "System.Tags": ""}
+
+
+def test_wi_query_without_fields_returns_summaries():
+    ado = FakeAdo()
+    ado.items = {1234: batch_item(1234, **summary_fields(1234, "News editor")),
+                 1300: batch_item(1300, **summary_fields(1300, "Export as CSV"))}
+    mcp, _ = server(ado)
+    out = call(mcp, "wi_query", wiql="SELECT [System.Id] FROM WorkItems")
+    assert {o["id"]: o["title"] for o in out} == {1234: "News editor", 1300: "Export as CSV"}
+    assert all("fields" not in o and o["state"] == "Defined" for o in out)
+    assert ado.calls[1][0] == "work_items" and ado.calls[1][1] == [1234, 1300]
+    assert "System.Title" in ado.calls[1][2]          # the summary's fixed field list
+
+
+def test_wi_query_fields_returns_the_named_fields_in_query_order():
+    ado = FakeAdo()
+    ado.items = {1234: batch_item(1234, **{"System.State": "Defined", "Custom.Release": "M1",
+                                           "System.ChangedBy": ALEX}),
+                 1300: batch_item(1300, **{"System.State": "In QA", "System.ChangedBy": SAM})}
+    mcp, _ = server(ado)
+    wanted = ["System.State", "Custom.Release", "System.ChangedBy"]
+    out = call(mcp, "wi_query", wiql="SELECT [System.Id] FROM WorkItems", fields=wanted)
+    assert ado.calls == [("wiql", "SELECT [System.Id] FROM WorkItems"),
+                         ("work_items", [1234, 1300], wanted)]
+    assert out == [                                   # the query's order, not the batch's
+        {"id": 1234, "fields": {"System.State": "Defined", "Custom.Release": "M1",
+                                "System.ChangedBy": {"id": "aaaa-1111", "displayName": "Alex Weber",
+                                                     "uniqueName": "alex@x"}}},
+        {"id": 1300, "fields": {"System.State": "In QA", "Custom.Release": None,
+                                "System.ChangedBy": {"id": "bbbb-2222", "displayName": "Sam Roth",
+                                                     "uniqueName": "sam@x"}}},
+    ]
+
+
+def test_wi_query_link_query_returns_the_pairs():
+    ado = FakeAdo()
+    ado.wiql_answer = LINKS
+    mcp, _ = server(ado)
+    out = call(mcp, "wi_query", wiql="SELECT [System.Id] FROM WorkItemLinks WHERE ...")
+    assert out == [
+        {"source": None, "target": 1234, "rel": None},
+        {"source": 1234, "target": 1241, "rel": "System.LinkTypes.Hierarchy-Forward"},
+        {"source": 1234, "target": 1242, "rel": "System.LinkTypes.Hierarchy-Forward"},
+    ]
+    assert [c[0] for c in ado.calls] == ["wiql"]      # no item is read for the pairs alone
+
+
+def test_wi_query_link_query_with_fields_adds_the_targets_fields():
+    ado = FakeAdo()
+    ado.wiql_answer = LINKS
+    ado.items = {1234: batch_item(1234, **{"System.Title": "News editor", "System.State": "In QA"}),
+                 1241: batch_item(1241, **{"System.Title": "Toolbar", "System.State": "New"}),
+                 1242: batch_item(1242, **{"System.Title": "Preview", "System.State": "Committed"})}
+    mcp, _ = server(ado)
+    wanted = ["System.Title", "System.State"]
+    out = call(mcp, "wi_query", wiql="SELECT [System.Id] FROM WorkItemLinks WHERE ...", fields=wanted)
+    assert ado.calls[1] == ("work_items", [1234, 1241, 1242], wanted)
+    assert out[1] == {"source": 1234, "target": 1241, "rel": "System.LinkTypes.Hierarchy-Forward",
+                      "fields": {"System.Title": "Toolbar", "System.State": "New"}}
+    assert out[0]["fields"]["System.Title"] == "News editor"
+    assert out[2]["fields"]["System.State"] == "Committed"
+
+
+def test_wi_query_link_query_reads_a_target_of_two_links_once():
+    ado = FakeAdo()
+    ado.wiql_answer = {"queryResultType": "workItemLink", "workItemRelations": [
+        {"rel": "System.LinkTypes.Related", "source": {"id": 1}, "target": {"id": 9}},
+        {"rel": "System.LinkTypes.Related", "source": {"id": 2}, "target": {"id": 9}}]}
+    ado.items = {9: batch_item(9, **{"System.State": "New"})}
+    mcp, _ = server(ado)
+    out = call(mcp, "wi_query", wiql="q", fields=["System.State"])
+    assert ado.calls[1] == ("work_items", [9], ["System.State"])
+    assert [r["fields"] for r in out] == [{"System.State": "New"}] * 2
+
+
+def test_wi_query_without_results_reads_no_items():
+    ado = FakeAdo()
+    ado.wiql_answer = {"queryType": "flat", "queryResultType": "workItem", "workItems": []}
+    mcp, _ = server(ado)
+    assert call(mcp, "wi_query", wiql="q", fields=["System.State"]) == []
+    # a link query without links still answers as a link query: no pairs, not summaries
+    ado.wiql_answer = {"queryType": "oneHop", "queryResultType": "workItemLink",
+                       "workItemRelations": []}
+    assert call(mcp, "wi_query", wiql="q") == []
+    assert [c[0] for c in ado.calls] == ["wiql", "wiql"]
+
+
+def test_wi_query_caps_at_200_results():
+    ado = FakeAdo()
+    ado.wiql_answer = {"queryResultType": "workItem",
+                       "workItems": [{"id": i} for i in range(1, 251)]}
+    mcp, _ = server(ado)
+    out = call(mcp, "wi_query", wiql="q", fields=["System.State"])
+    assert len(out) == 200 and len(ado.calls[1][1]) == 200
+    ado.wiql_answer = {"queryResultType": "workItemLink", "workItemRelations": [
+        {"rel": "System.LinkTypes.Related", "source": {"id": 1}, "target": {"id": i}}
+        for i in range(2, 252)]}
+    assert len(call(mcp, "wi_query", wiql="q")) == 200
+
+
+def test_link_rows_skips_a_row_without_target():
+    assert link_rows({"workItemRelations": [{"rel": "x", "source": {"id": 1}, "target": None},
+                                            {"rel": "x", "source": {"id": 1}}]}) == []
+    assert link_rows({}) == []

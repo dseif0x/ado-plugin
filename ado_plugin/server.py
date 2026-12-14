@@ -94,11 +94,32 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
     @tool
-    def wi_query(wiql: str) -> list[dict]:
-        """Run a raw WIQL query (SELECT [System.Id] FROM workitems WHERE ...) and
-        return the matching work items (summaries, up to 200)."""
+    def wi_query(wiql: str, fields: list[str] | None = None) -> list[dict]:
+        """Run a raw WIQL query (up to 200 results). A query over work items
+        (SELECT [System.Id] FROM WorkItems WHERE ...) returns a summary per item;
+        with `fields` it returns {"id", "fields"} instead, with the named fields
+        by reference name (e.g. System.State, Custom.Release; null if the item
+        has none). A link query (FROM WorkItemLinks) returns one row per link:
+        {"source", "target", "rel"} with the two ids and the link type; a row
+        without source is a source-side item by itself. With `fields`, each row
+        also has the fields of its target."""
         res = ado.wiql(wiql)
+
+        def read(ids: list[int]) -> dict:
+            ids = list(dict.fromkeys(ids))
+            return {wi.get("id"): wi for wi in ado.work_items(ids, fields=fields)} if ids else {}
+
+        if workitems.is_link_query(res):
+            rows = workitems.link_rows(res)[:200]
+            if fields:
+                items = read([r["target"] for r in rows])
+                for r in rows:
+                    r["fields"] = workitems.pick_fields(items.get(r["target"], {}), fields)
+            return rows
         ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")][:200]
+        if fields:
+            items = read(ids)
+            return [{"id": i, "fields": workitems.pick_fields(items.get(i, {}), fields)} for i in ids]
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
     @tool
