@@ -110,8 +110,9 @@ class FakeAdo:
         self.calls.append(("work_items", list(ids), list(fields or [])))
         return [self.items[i] for i in reversed(list(ids)) if i in self.items]
 
-    def work_item_comments(self, project, id, top=10):
-        self.calls.append(("work_item_comments", project, id, top))
+    def work_item_comments(self, project, id, top=10, continuation_token=None):
+        call = ("work_item_comments", project, id, top)
+        self.calls.append(call if continuation_token is None else call + (continuation_token,))
         return self.comments
 
     def work_item(self, id, as_of=None):
@@ -252,8 +253,8 @@ def test_wi_comments_default_top_and_an_item_without_comments():
     ado = FakeAdo()
     ado.comments = {"totalCount": 0, "count": 0, "comments": []}
     mcp, _ = server(ado)
-    assert call(mcp, "wi_comments", project="Web", id=1) == {"work_item_id": 1, "total": 0,
-                                                             "comments": []}
+    assert call(mcp, "wi_comments", project="Web", id=1) == {
+        "work_item_id": 1, "total": 0, "comments": [], "continuation_token": ""}
     call(mcp, "wi_comments", project="Web", id=1, top=0)       # at least one is asked for
     assert ado.calls == [("work_item_comments", "Web", 1, 10), ("work_item_comments", "Web", 1, 1)]
 
@@ -386,3 +387,16 @@ def test_wi_query_runs_in_a_project_when_one_is_named():
     call(mcp, "wi_query", wiql=q, project="")
     queries = [c for c in ado.calls if c[0] == "wiql"]
     assert queries == [("wiql", q, "Web"), ("wiql", q), ("wiql", q)]     # none: the organisation
+
+
+def test_wi_comments_pages_with_the_continuation_token():
+    ado = FakeAdo()
+    ado.comments = {**COMMENTS, "continuationToken": "page-2"}
+    mcp, _ = server(ado)
+    first = call(mcp, "wi_comments", project="Web", id=1234, top=2)
+    assert first["continuation_token"] == "page-2" and first["total"] == 5
+    ado.comments = {**COMMENTS, "continuationToken": None}          # the last page
+    last = call(mcp, "wi_comments", project="Web", id=1234, top=2, continuation_token="page-2")
+    assert last["continuation_token"] == ""
+    assert ado.calls == [("work_item_comments", "Web", 1234, 2),
+                         ("work_item_comments", "Web", 1234, 2, "page-2")]

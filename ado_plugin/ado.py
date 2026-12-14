@@ -146,12 +146,16 @@ class AdoClient:
         return self.post(f"/{project}/_apis/wit/workItems/{id}/comments", {"text": text},
                         api_version=COMMENTS_API_VERSION)
 
-    def work_item_comments(self, project: str, id: int, top: int = 10) -> dict:
+    def work_item_comments(self, project: str, id: int, top: int = 10,
+                           continuation_token: str | None = None) -> dict:
         """The comments of a work item, newest first:
         {totalCount, count, comments: [{id, text, format, createdBy, createdDate,
-        modifiedDate, mentions, ...}]}."""
-        return self.get(f"/{project}/_apis/wit/workItems/{id}/comments",
-                        params={"$top": top, "order": "desc"},
+        modifiedDate, mentions, ...}], continuationToken}. The token of one
+        answer asks for the next (older) page."""
+        params = {"$top": top, "order": "desc"}
+        if continuation_token:
+            params["continuationToken"] = continuation_token
+        return self.get(f"/{project}/_apis/wit/workItems/{id}/comments", params=params,
                         api_version=COMMENTS_API_VERSION)
 
     # ---- pull requests -------------------------------------------------

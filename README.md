@@ -93,7 +93,8 @@ covers the organisation.
 
 `wi_comments` returns an item's comments newest first (`top`, default 10) with
 id, author and `author_id`, created/modified, `format` (`markdown` or `html`),
-the text as stored and `mentions`. To find who a comment mentions, read
+the text as stored and `mentions`. When there are older comments, the answer's
+`continuation_token` reads the next page. To find who a comment mentions, read
 `mentions` (`type` `Person`, `id` lower-cased like `author_id`) instead of
 parsing the text: the two formats write a mention differently.
 
