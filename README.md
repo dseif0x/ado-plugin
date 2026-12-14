@@ -221,6 +221,9 @@ PYTHONPATH=/tmp/pipboot/pipenv python3 -m pip install --target /tmp/adodeps -r r
 PYTHONPATH=/tmp/adodeps:. python3 -m pytest -q
 ```
 
+The tests need no network and no Azure DevOps. `.github/workflows/test.yml` runs
+them on every pull request and on `main`, on Python 3.11 to 3.14.
+
 ## Security
 
 - The Azure DevOps PAT and the MCP bearer token live only in the Secret; the hub
