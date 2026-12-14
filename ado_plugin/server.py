@@ -107,7 +107,7 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
     @read_tool
-    def wi_query(wiql: str, fields: list[str] | None = None) -> list[dict]:
+    def wi_query(wiql: str, fields: list[str] | None = None, project: str = "") -> list[dict]:
         """Run a raw WIQL query (up to 200 results). A query over work items
         (SELECT [System.Id] FROM WorkItems WHERE ...) returns a summary per item;
         with `fields` it returns {"id", "fields"} instead, with the named fields
@@ -115,8 +115,10 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         has none). A link query (FROM WorkItemLinks) returns one row per link:
         {"source", "target", "rel"} with the two ids and the link type; a row
         without source is a source-side item by itself. With `fields`, each row
-        also has the fields of its target."""
-        res = ado.wiql(wiql)
+        also has the fields of its target. `project` runs the query in that
+        project, which the @project macro needs; without it the query covers
+        the organisation."""
+        res = ado.wiql(wiql, project=project or None)
 
         def read(ids: list[int]) -> dict:
             ids = list(dict.fromkeys(ids))

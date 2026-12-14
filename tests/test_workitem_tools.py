@@ -103,7 +103,7 @@ class FakeAdo:
         self.items = {}          # id -> work item of the batch API
 
     def wiql(self, query, project=None):
-        self.calls.append(("wiql", query))
+        self.calls.append(("wiql", query) if project is None else ("wiql", query, project))
         return self.wiql_answer
 
     def work_items(self, ids, fields=None):
@@ -366,3 +366,15 @@ def test_link_rows_skips_a_row_without_target():
     assert link_rows({"workItemRelations": [{"rel": "x", "source": {"id": 1}, "target": None},
                                             {"rel": "x", "source": {"id": 1}}]}) == []
     assert link_rows({}) == []
+
+
+def test_wi_query_runs_in_a_project_when_one_is_named():
+    ado = FakeAdo()
+    ado.wiql_answer = {"queryResultType": "workItem", "workItems": []}
+    mcp, _ = server(ado)
+    q = "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project"
+    call(mcp, "wi_query", wiql=q, project="Web")
+    call(mcp, "wi_query", wiql=q)
+    call(mcp, "wi_query", wiql=q, project="")
+    queries = [c for c in ado.calls if c[0] == "wiql"]
+    assert queries == [("wiql", q, "Web"), ("wiql", q), ("wiql", q)]     # none: the organisation

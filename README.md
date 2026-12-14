@@ -77,7 +77,9 @@ Pipelines / builds: `pipeline_runs`, `build_get`, `build_log`.
 | `relations` | `parent` (an id or `null`) and `children` (ids) |
 | `as_of` | nothing: it reads the item as it was at that time (ISO-8601, UTC), e.g. a second before `Microsoft.VSTS.Common.StateChangeDate` to see the previous state |
 
-`wi_query` runs raw WIQL and returns up to 200 results:
+`wi_query` runs raw WIQL and returns up to 200 results. With `project` the
+query runs in that project and may use the `@project` macro; without it, it
+covers the organisation.
 
 | Query | Result |
 | --- | --- |

@@ -36,6 +36,16 @@ def client():
     return ado, ado._session
 
 
+def test_wiql_is_posted_to_the_organisation_or_to_a_project():
+    ado, http = client()
+    http.answers += [{"workItems": []}, {"workItems": []}]
+    ado.wiql("SELECT [System.Id] FROM WorkItems")
+    ado.wiql("SELECT [System.Id] FROM WorkItems", project="Web")
+    assert [c["method"] for c in http.calls] == ["POST", "POST"]
+    assert http.calls[0]["url"] == "https://dev.azure.com/myorg/_apis/wit/wiql"
+    assert http.calls[1]["url"] == "https://dev.azure.com/myorg/Web/_apis/wit/wiql"
+
+
 def test_work_item_comments_asks_for_the_newest_first():
     ado, http = client()
     http.answers.append({"totalCount": 0, "count": 0, "comments": []})
