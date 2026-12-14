@@ -145,6 +145,14 @@ class AdoClient:
         return self.post(f"/{project}/_apis/wit/workItems/{id}/comments", {"text": text},
                         api_version=COMMENTS_API_VERSION)
 
+    def work_item_comments(self, project: str, id: int, top: int = 10) -> dict:
+        """The comments of a work item, newest first:
+        {totalCount, count, comments: [{id, text, format, createdBy, createdDate,
+        modifiedDate, mentions, ...}]}."""
+        return self.get(f"/{project}/_apis/wit/workItems/{id}/comments",
+                        params={"$top": top, "order": "desc"},
+                        api_version=COMMENTS_API_VERSION)
+
     # ---- pull requests -------------------------------------------------
     def pull_requests(self, project: str, params: dict) -> list[dict]:
         return self.get(f"/{project}/_apis/git/pullrequests", params=params).get("value", [])

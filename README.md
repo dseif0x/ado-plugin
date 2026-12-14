@@ -60,7 +60,7 @@ Requests need `Authorization: Bearer <MCP_BEARER_TOKEN>`; `/healthz` is open.
 Account & projects: `ado_whoami`, `project_list`, `repo_list`.
 
 Work items: `wi_my` (assigned to me), `wi_query` (raw WIQL), `wi_get`,
-`wi_create`, `wi_update`, `wi_comment`.
+`wi_comments` (read), `wi_create`, `wi_update`, `wi_comment` (add).
 
 Pull requests: `pr_list`, `pr_get`, `pr_threads`, `pr_comment`.
 
@@ -73,6 +73,12 @@ Pipelines / builds: `pipeline_runs`, `build_get`, `build_log`.
 | `fields` | the named fields, by reference name (`System.Description`, `Custom.Release`, ...), under `fields`; a field the item doesn't have is `null`, a person is `{id, displayName, uniqueName}` |
 | `relations` | `parent` (an id or `null`) and `children` (ids) |
 | `as_of` | nothing: it reads the item as it was at that time (ISO-8601, UTC), e.g. a second before `Microsoft.VSTS.Common.StateChangeDate` to see the previous state |
+
+`wi_comments` returns an item's comments newest first (`top`, default 10) with
+id, author and `author_id`, created/modified, `format` (`markdown` or `html`),
+the text as stored and `mentions`. To find who a comment mentions, read
+`mentions` (`type` `Person`, `id` lower-cased like `author_id`) instead of
+parsing the text: the two formats write a mention differently.
 
 Hide any tool with `ADO_PLUGIN_DISABLED_TOOLS` (comma-separated).
 

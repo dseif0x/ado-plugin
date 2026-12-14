@@ -36,6 +36,16 @@ def client():
     return ado, ado._session
 
 
+def test_work_item_comments_asks_for_the_newest_first():
+    ado, http = client()
+    http.answers.append({"totalCount": 0, "count": 0, "comments": []})
+    assert ado.work_item_comments("Web", 7, top=3)["comments"] == []
+    call = http.calls[0]
+    assert call["method"] == "GET"
+    assert call["url"] == "https://dev.azure.com/myorg/Web/_apis/wit/workItems/7/comments"
+    assert call["params"] == {"$top": 3, "order": "desc", "api-version": "7.1-preview.4"}
+
+
 def test_work_item_reads_everything_and_as_of_is_optional():
     ado, http = client()
     http.answers += [{"id": 7}, {"id": 7}]

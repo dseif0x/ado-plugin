@@ -5,7 +5,7 @@ import json
 
 from ado_plugin.config import Config
 from ado_plugin.server import build
-from ado_plugin.workitems import field_value, hierarchy, pick_fields
+from ado_plugin.workitems import comment_summary, field_value, hierarchy, pick_fields
 
 ORG = "myorg"
 API = "https://dev.azure.com/myorg/_apis/wit/workItems"
@@ -41,10 +41,43 @@ FEATURE = {
 }
 
 
+SAM = {"displayName": "Sam Roth", "uniqueName": "sam@x", "id": "bbbb-2222",
+       "_links": {"avatar": {"href": "https://dev.azure.com/myorg/_apis/avatar"}}}
+
+# The comments of a work item, as the comments API lists them (newest first):
+# a Markdown comment that mentions a person (@<ID>, upper case) and an HTML one
+# that mentions a person and a work item.
+COMMENTS = {
+    "totalCount": 5, "count": 2,
+    "comments": [
+        {"workItemId": 1234, "id": 9002, "version": 1, "format": "markdown",
+         "text": "@<AAAA-1111> can you take a look?",
+         "createdBy": SAM, "createdDate": "2026-12-11T09:02:11.5Z",
+         "modifiedBy": SAM, "modifiedDate": "2026-12-11T09:02:11.5Z",
+         "mentions": [{"artifactId": "AAAA-1111", "artifactType": "Person", "commentId": 9002,
+                       "targetId": "AAAA-1111"}],
+         "url": f"{API}/1234/comments/9002"},
+        {"workItemId": 1234, "id": 9001, "version": 2, "format": "html",
+         "text": '<div><a href="#" data-vss-mention="version:2.0,bbbb-2222">@Sam Roth</a> '
+                 'see <a href="x" data-vss-mention="version:1.0">#1200</a></div>',
+         "createdBy": ALEX, "createdDate": "2026-12-01T10:00:00Z",
+         "modifiedBy": ALEX, "modifiedDate": "2026-12-01T11:00:00Z",
+         "mentions": [{"artifactId": "bbbb-2222", "artifactType": "Person", "commentId": 9001},
+                      {"artifactId": "1200", "artifactType": "WorkItem", "commentId": 9001}],
+         "url": f"{API}/1234/comments/9001"},
+    ],
+}
+
+
 class FakeAdo:
     def __init__(self):
         self.calls = []          # (method name, arguments) in call order
         self.item = FEATURE
+        self.comments = COMMENTS
+
+    def work_item_comments(self, project, id, top=10):
+        self.calls.append(("work_item_comments", project, id, top))
+        return self.comments
 
     def work_item(self, id, as_of=None):
         self.calls.append(("work_item", id, as_of))
@@ -149,3 +182,41 @@ def test_pick_fields_and_hierarchy_on_sparse_answers():
     assert hierarchy({"relations": [{"rel": "System.LinkTypes.Hierarchy-Forward", "url": ""},
                                     {"rel": "System.LinkTypes.Hierarchy-Forward"}]}) \
         == {"parent": None, "children": []}
+
+
+def test_wi_comments_lists_newest_first_with_author_and_mentions():
+    mcp, ado = server()
+    out = call(mcp, "wi_comments", project="Web", id=1234, top=2)
+    assert ado.calls == [("work_item_comments", "Web", 1234, 2)]
+    assert out["work_item_id"] == 1234 and out["total"] == 5
+    newest, older = out["comments"]
+    assert newest == {
+        "id": 9002, "author": "Sam Roth", "author_id": "bbbb-2222",
+        "created": "2026-12-11T09:02:11.5Z", "modified": "2026-12-11T09:02:11.5Z",
+        "format": "markdown", "text": "@<AAAA-1111> can you take a look?",
+        # the id is upper case in a Markdown comment: lower-cased, it equals an author_id
+        "mentions": [{"type": "Person", "id": "aaaa-1111"}],
+    }
+    assert older["id"] == 9001 and older["format"] == "html"
+    assert older["author"] == "Alex Weber" and older["author_id"] == "aaaa-1111"
+    assert older["modified"] == "2026-12-01T11:00:00Z"
+    assert older["text"].startswith("<div><a href=")          # the text as stored
+    assert older["mentions"] == [{"type": "Person", "id": "bbbb-2222"},
+                                 {"type": "WorkItem", "id": "1200"}]
+
+
+def test_wi_comments_default_top_and_an_item_without_comments():
+    ado = FakeAdo()
+    ado.comments = {"totalCount": 0, "count": 0, "comments": []}
+    mcp, _ = server(ado)
+    assert call(mcp, "wi_comments", project="Web", id=1) == {"work_item_id": 1, "total": 0,
+                                                             "comments": []}
+    call(mcp, "wi_comments", project="Web", id=1, top=0)       # at least one is asked for
+    assert ado.calls == [("work_item_comments", "Web", 1, 10), ("work_item_comments", "Web", 1, 1)]
+
+
+def test_comment_summary_on_a_sparse_comment():
+    # no mentions, no format (an older comment), and the id under `commentId`
+    assert comment_summary({"commentId": 9, "text": "ok", "createdBy": {"displayName": "Sam Roth"}}) \
+        == {"id": 9, "author": "Sam Roth", "author_id": "", "created": "", "modified": "",
+            "format": "", "text": "ok", "mentions": []}

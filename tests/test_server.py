@@ -23,8 +23,8 @@ def test_server_builds_with_all_tools():
     mcp = build(Config(ado_org="X"), ado=FakeAdo())
     names = _tool_names(mcp)
     for expected in ("ado_whoami", "project_list", "repo_list", "wi_my", "wi_query", "wi_get",
-                     "wi_create", "wi_update", "wi_comment", "pr_list", "pr_get", "pr_threads",
-                     "pr_comment", "pipeline_runs", "build_get", "build_log"):
+                     "wi_comments", "wi_create", "wi_update", "wi_comment", "pr_list", "pr_get",
+                     "pr_threads", "pr_comment", "pipeline_runs", "build_get", "build_log"):
         assert expected in names, expected
 
 

@@ -104,6 +104,27 @@ def hierarchy(wi: dict) -> dict:
     return {"parent": parent, "children": children}
 
 
+def comment_summary(c: dict) -> dict:
+    """A clean summary of one work-item comment. `mentions` lists who or what
+    the comment mentions, as Azure DevOps parsed it, so nobody has to take the
+    text apart: a person's id is written differently in a Markdown comment
+    (@<ID>, upper case) and an HTML one (data-vss-mention, lower case), hence
+    the ids are lower-cased here and compare directly with `author_id`."""
+    author = c.get("createdBy") or {}
+    return {
+        "id": c.get("id") or c.get("commentId"),
+        "author": author.get("displayName") or "",
+        "author_id": (author.get("id") or "").lower(),
+        "created": c.get("createdDate") or "",
+        "modified": c.get("modifiedDate") or "",
+        "format": c.get("format") or "",
+        "text": c.get("text") or "",
+        "mentions": [{"type": m.get("artifactType") or "",
+                      "id": str(m.get("artifactId") or "").lower()}
+                     for m in c.get("mentions") or []],
+    }
+
+
 def _event(wi: dict, org: str, type_: str, key: str) -> dict:
     s = summary(wi, org)
     subject = f"{s['type']} {s['id']}: {s['title']}".strip()

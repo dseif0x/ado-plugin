@@ -147,6 +147,17 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         out = ado.add_work_item_comment(project, id, text)
         return {"id": out.get("id"), "work_item_id": id, "text": out.get("text", text)}
 
+    @tool
+    def wi_comments(project: str, id: int, top: int = 10) -> dict:
+        """Read the comments of a work item (in the item's project), newest
+        first, at most `top`. Each has id, author and author_id, created,
+        modified, format (markdown or html), text and `mentions`: the people
+        (type Person, id as in author_id) and items the comment mentions.
+        `total` counts all comments of the item."""
+        res = ado.work_item_comments(project, id, top=max(1, top))
+        return {"work_item_id": id, "total": res.get("totalCount", 0),
+                "comments": [workitems.comment_summary(c) for c in res.get("comments", [])]}
+
     # ---- pull requests -------------------------------------------------
     @tool
     def pr_list(project: str, status: str = "active", mine: bool = True) -> list[dict]:
