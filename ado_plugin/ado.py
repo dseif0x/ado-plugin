@@ -11,6 +11,7 @@ import json as _json
 import logging
 import time
 from typing import Any, Iterable
+from urllib.parse import quote
 
 import requests
 
@@ -126,6 +127,13 @@ class AdoClient:
         if time_precision:
             params["timePrecision"] = "true"
         return self.post(f"{scope}/_apis/wit/wiql", {"query": query}, params=params)
+
+    def saved_query(self, project: str, query: str) -> dict:
+        """A query saved in a project, by its id or its path ("Shared
+        Queries/Web team/Open bugs"), with its WIQL text:
+        {id, name, path, isFolder, queryType, wiql, ...}."""
+        return self.get(f"/{project}/_apis/wit/queries/{quote(query, safe='/')}",
+                        params={"$expand": "wiql"})
 
     def work_items(self, ids: Iterable[int], fields: Iterable[str] | None = None) -> list[dict]:
         """Batch-get work items with the given fields; the API takes 200 ids

@@ -65,7 +65,8 @@ Requests need `Authorization: Bearer <MCP_BEARER_TOKEN>`; `/healthz` is open.
 
 Account & projects: `ado_whoami`, `project_list`, `repo_list`.
 
-Work items: `wi_my` (assigned to me), `wi_query` (raw WIQL), `wi_get`,
+Work items: `wi_my` (assigned to me), `wi_query` (raw WIQL), `wi_saved_query`
+(a query saved in Azure DevOps, by id or path), `wi_get`,
 `wi_comments` (read), `wi_create`, `wi_update`, `wi_comment` (add).
 
 Pull requests: `pr_list`, `pr_get`, `pr_threads`, `pr_comment`.
@@ -93,6 +94,11 @@ and refuses a time.
 | `FROM WorkItems`, with `fields` | `{id, fields}` per item: only the named fields, by reference name |
 | `FROM WorkItemLinks` | a row per link: `{source, target, rel}` (ids and the link type, e.g. `System.LinkTypes.Hierarchy-Forward`). A row without `source` is a source-side item by itself |
 | `FROM WorkItemLinks`, with `fields` | the same rows, each with the `fields` of its target |
+
+`wi_saved_query(project, query)` runs a query saved in Azure DevOps, named by
+its id or its path (`Shared Queries/Web team/Open bugs`): it reads the query's
+WIQL and answers like `wi_query`, with the same options. So a team can keep its
+queries where it edits them, and a link query works the same way.
 
 `wi_comments` returns an item's comments newest first (`top`, default 10) with
 id, author and `author_id`, created/modified, `format` (`markdown` or `html`),

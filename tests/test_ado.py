@@ -62,6 +62,19 @@ def test_wiql_team_top_and_time_precision():
     assert len(http.calls) == 2
 
 
+def test_saved_query_is_read_by_id_or_path_with_its_wiql():
+    ado, http = client()
+    http.answers += [{"id": "0a0a", "wiql": "q"}, {"id": "0a0a", "wiql": "q"}]
+    assert ado.saved_query("Web", "0a0a-1b1b")["wiql"] == "q"
+    ado.saved_query("Web", "Shared Queries/Web team/Bugs & more?")
+    assert http.calls[0]["method"] == "GET"
+    assert http.calls[0]["url"] == "https://dev.azure.com/myorg/Web/_apis/wit/queries/0a0a-1b1b"
+    assert http.calls[0]["params"] == {"$expand": "wiql", "api-version": "7.1"}
+    # the folders stay path segments; what would end the path is escaped
+    assert http.calls[1]["url"] == ("https://dev.azure.com/myorg/Web/_apis/wit/queries/"
+                                    "Shared%20Queries/Web%20team/Bugs%20%26%20more%3F")
+
+
 def test_work_items_reads_a_long_list_in_requests_of_200():
     import json
     ado, http = client()

@@ -32,7 +32,7 @@ def _tool_names(mcp):
 # Every tool, by what it does to Azure DevOps. A new tool belongs in one of the
 # two sets (and gets @read_tool or @write_tool in server.py): the tests below
 # compare the whole set, so they fail until it is sorted in.
-READ_TOOLS = {"ado_whoami", "project_list", "repo_list", "wi_my", "wi_query", "wi_get",
+READ_TOOLS = {"ado_whoami", "project_list", "repo_list", "wi_my", "wi_query", "wi_saved_query", "wi_get",
               "wi_comments", "pr_list", "pr_get", "pr_threads", "pipeline_runs", "build_get",
               "build_log"}
 WRITE_TOOLS = {"wi_create", "wi_update", "wi_comment", "pr_comment"}

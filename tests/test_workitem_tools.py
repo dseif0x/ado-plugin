@@ -101,12 +101,17 @@ class FakeAdo:
         self.comments = COMMENTS
         self.wiql_answer = FLAT
         self.wiql_options = []   # team, top and time_precision of every wiql call
+        self.saved = {}          # the saved query the queries API returns
         self.items = {}          # id -> work item of the batch API
 
     def wiql(self, query, project=None, team=None, top=None, time_precision=False):
         self.calls.append(("wiql", query) if project is None else ("wiql", query, project))
         self.wiql_options.append({"team": team, "top": top, "time_precision": time_precision})
         return self.wiql_answer
+
+    def saved_query(self, project, query):
+        self.calls.append(("saved_query", project, query))
+        return self.saved
 
     def work_items(self, ids, fields=None):
         self.calls.append(("work_items", list(ids), list(fields or [])))
@@ -425,3 +430,38 @@ def test_wi_query_top_team_and_time_precision():
         {"rel": "System.LinkTypes.Related", "source": {"id": 1}, "target": {"id": i}}
         for i in range(2, 502)]}
     assert len(call(mcp, "wi_query", wiql="q", top=300)) == 300
+
+
+def test_wi_saved_query_runs_the_saved_wiql_like_wi_query():
+    ado = FakeAdo()
+    ado.saved = {"id": "0a0a-1b1b", "name": "Open bugs", "path": "Shared Queries/Web team/Open bugs",
+                 "isFolder": False, "queryType": "flat",
+                 "wiql": "SELECT [System.Id], [System.Title] FROM WorkItems WHERE [System.TeamProject] = @project"}
+    ado.items = {1234: batch_item(1234, **{"System.State": "Active"}),
+                 1300: batch_item(1300, **{"System.State": "New"})}
+    mcp, _ = server(ado)
+    out = call(mcp, "wi_saved_query", project="Web", query="Shared Queries/Web team/Open bugs",
+               fields=["System.State"], top=50, time_precision=True)
+    assert out == [{"id": 1234, "fields": {"System.State": "Active"}},
+                   {"id": 1300, "fields": {"System.State": "New"}}]
+    assert ado.calls[:2] == [("saved_query", "Web", "Shared Queries/Web team/Open bugs"),
+                             ("wiql", ado.saved["wiql"], "Web")]       # run in the query's project
+    assert ado.wiql_options == [{"team": None, "top": 50, "time_precision": True}]
+    # a saved link query answers with its pairs
+    ado.wiql_answer = LINKS
+    assert call(mcp, "wi_saved_query", project="Web", query="0a0a-1b1b")[1] == {
+        "source": 1234, "target": 1241, "rel": "System.LinkTypes.Hierarchy-Forward"}
+
+
+def test_wi_saved_query_refuses_a_folder_and_a_query_without_wiql():
+    ado = FakeAdo()
+    mcp, _ = server(ado)
+    for saved, message in [({"isFolder": True, "path": "Shared Queries/Web team"}, "is a folder"),
+                           ({"isFolder": False, "name": "Broken"}, "no WIQL")]:
+        ado.saved = saved
+        try:
+            call(mcp, "wi_saved_query", project="Web", query="x")
+            assert False, "expected an error"
+        except Exception as e:  # noqa: BLE001 - the MCP library's tool error
+            assert message in str(e), e
+    assert [c[0] for c in ado.calls] == ["saved_query", "saved_query"]   # nothing was run

@@ -106,21 +106,9 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
         ids = [w.get("id") for w in res.get("workItems", []) if w.get("id")][:max(1, limit)]
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
 
-    @read_tool
-    def wi_query(wiql: str, fields: list[str] | None = None, project: str = "",
-                 team: str = "", top: int = 200, time_precision: bool = False) -> list[dict]:
-        """Run a raw WIQL query (`top` results, default 200, at most 1000). A query over work items
-        (SELECT [System.Id] FROM WorkItems WHERE ...) returns a summary per item;
-        with `fields` it returns {"id", "fields"} instead, with the named fields
-        by reference name (e.g. System.State, Custom.Release; null if the item
-        has none). A link query (FROM WorkItemLinks) returns one row per link:
-        {"source", "target", "rel"} with the two ids and the link type; a row
-        without source is a source-side item by itself. With `fields`, each row
-        also has the fields of its target. `project` runs the query in that
-        project, which the @project macro needs; without it the query covers
-        the organisation. `team` (with `project`) is for a team's macros such
-        as @CurrentIteration. `time_precision` compares date fields by the
-        second, so a query may name a time of day; otherwise only days."""
+    def run_query(wiql: str, fields, project: str, team: str, top: int,
+                  time_precision: bool) -> list[dict]:
+        """Runs WIQL for wi_query and wi_saved_query and shapes the result."""
         limit = max(1, min(top, workitems.MAX_QUERY_RESULTS))
         res = ado.wiql(wiql, project=project or None, team=team or None, top=limit,
                        time_precision=time_precision)
@@ -141,6 +129,39 @@ def build(cfg: Config, ado: AdoClient | None = None) -> FastMCP:
             items = read(ids)
             return [{"id": i, "fields": workitems.pick_fields(items.get(i, {}), fields)} for i in ids]
         return [workitems.summary(wi, org) for wi in ado.work_items(ids, fields=workitems.WI_FIELDS)]
+
+    @read_tool
+    def wi_query(wiql: str, fields: list[str] | None = None, project: str = "",
+                 team: str = "", top: int = 200, time_precision: bool = False) -> list[dict]:
+        """Run a raw WIQL query (`top` results, default 200, at most 1000). A
+        query over work items
+        (SELECT [System.Id] FROM WorkItems WHERE ...) returns a summary per item;
+        with `fields` it returns {"id", "fields"} instead, with the named fields
+        by reference name (e.g. System.State, Custom.Release; null if the item
+        has none). A link query (FROM WorkItemLinks) returns one row per link:
+        {"source", "target", "rel"} with the two ids and the link type; a row
+        without source is a source-side item by itself. With `fields`, each row
+        also has the fields of its target. `project` runs the query in that
+        project, which the @project macro needs; without it the query covers
+        the organisation. `team` (with `project`) is for a team's macros such
+        as @CurrentIteration. `time_precision` compares date fields by the
+        second, so a query may name a time of day; otherwise only days."""
+        return run_query(wiql, fields, project, team, top, time_precision)
+
+    @read_tool
+    def wi_saved_query(project: str, query: str, fields: list[str] | None = None,
+                       team: str = "", top: int = 200,
+                       time_precision: bool = False) -> list[dict]:
+        """Run a query saved in Azure DevOps, named by its id or its path in the
+        project (e.g. "Shared Queries/Web team/Open bugs"). The query's own
+        columns are not used: the result is that of wi_query for the saved
+        WIQL, with the same `fields`, `team`, `top` and `time_precision`."""
+        saved = ado.saved_query(project, query)
+        if saved.get("isFolder"):
+            raise ValueError(f"{saved.get('path') or query} is a folder of queries, not a query")
+        if not saved.get("wiql"):
+            raise ValueError(f"Azure DevOps returned no WIQL for the query {query}")
+        return run_query(saved["wiql"], fields, project, team, top, time_precision)
 
     @read_tool
     def wi_get(id: int, fields: list[str] | None = None, relations: bool = False,
